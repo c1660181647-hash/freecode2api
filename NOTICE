@@ -12,7 +12,20 @@ Third-Party Notices
 - websockets — BSD-3-Clause License (https://github.com/python-websockets/websockets)
 - python-socks — Apache License 2.0 (https://github.com/romis2012/python-socks)
 - python-dotenv — BSD-3-Clause License (https://github.com/theskumar/python-dotenv)
+- cryptography — Apache License 2.0 / BSD-3-Clause License (https://github.com/pyca/cryptography)
 
 The bundled Chrome/Edge Cookie helper extension (`extension/`) uses only vanilla HTML, CSS, JavaScript, and browser-provided Manifest V3 APIs with no external third-party libraries.
 
 Trademarks and service names mentioned in documentation (such as `freecode.sh`, OpenAI, Anthropic, Magpie, Codex, Chrome, Edge) belong to their respective owners. This project is independent and unofficial.
+
+Protocol Acknowledgements
+-------------------------
+
+- The optional Desktop channel (`app/desktop_auth.py`, `app/desktop_client.py`,
+  `app/routers/anthropic.py`) implements standard OAuth 2.0 Device Authorization
+  Grant (RFC 8628), ES256 DPoP proof-of-possession (RFC 9449), and Anthropic
+  Messages translation in original Python under the MIT License.
+- Interoperability protocol facts (endpoints, headers, and device-registration
+  flow for `api.freecode.sh`) were referenced from the public protocol notes of
+  https://github.com/2951461586/FreeCode2API (by lizi). No source code was
+  copied from that repository.

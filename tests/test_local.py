@@ -815,5 +815,172 @@ class TestCodexAndLegacyToolFormats(unittest.TestCase):
         self.assertEqual(events_order, ["start", "end", "start", "end"])
 
 
+class TestDesktopChannel(unittest.TestCase):
+    def setUp(self):
+        from fastapi.testclient import TestClient
+        from app.main import app
+        self.client = TestClient(app)
+
+    def test_dpop_proof_es256_and_ath_verification(self):
+        import base64, hashlib
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.asymmetric import ec
+        from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
+        from app.desktop_auth import build_dpop_proof, generate_dpop_keypair_pem
+
+        def _b64d(s):
+            return base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
+
+        pem = generate_dpop_keypair_pem()
+        tok = "test-access-token-123"
+        jwt_str = build_dpop_proof(pem, "POST", "https://api.freecode.sh/api/workspace/inference/v1/messages", access_token=tok, now=1700000000)
+        h_b64, p_b64, sig_b64 = jwt_str.split(".")
+        hdr = json.loads(_b64d(h_b64))
+        pld = json.loads(_b64d(p_b64))
+        self.assertEqual(hdr["typ"], "dpop+jwt")
+        self.assertEqual(hdr["alg"], "ES256")
+        self.assertEqual(hdr["jwk"]["kty"], "EC")
+        self.assertEqual(hdr["jwk"]["crv"], "P-256")
+        self.assertEqual(pld["htm"], "POST")
+        self.assertEqual(pld["htu"], "https://api.freecode.sh/api/workspace/inference/v1/messages")
+        expected_ath = base64.urlsafe_b64encode(hashlib.sha256(tok.encode("ascii")).digest()).rstrip(b"=").decode("ascii")
+        self.assertEqual(pld["ath"], expected_ath)
+
+        raw_sig = _b64d(sig_b64)
+        self.assertEqual(len(raw_sig), 64)
+        r = int.from_bytes(raw_sig[:32], "big")
+        s = int.from_bytes(raw_sig[32:], "big")
+        pub = ec.EllipticCurvePublicNumbers(
+            int.from_bytes(_b64d(hdr["jwk"]["x"]), "big"),
+            int.from_bytes(_b64d(hdr["jwk"]["y"]), "big"),
+            ec.SECP256R1(),
+        ).public_key()
+        pub.verify(encode_dss_signature(r, s), f"{h_b64}.{p_b64}".encode("ascii"), ec.ECDSA(hashes.SHA256()))
+
+        # Without access_token, ath must be omitted
+        jwt_no_ath = build_dpop_proof(pem, "POST", "https://auth.freecode.sh/api/auth/oauth2/token")
+        pld2 = json.loads(_b64d(jwt_no_ath.split(".")[1]))
+        self.assertNotIn("ath", pld2)
+
+    def test_machine_identity_synthetic_and_strong(self):
+        import base64
+        from app.desktop_auth import generate_synthetic_identity
+
+        inst_id, mid_b64 = generate_synthetic_identity()
+        self.assertTrue(inst_id.startswith("h1_"))
+        self.assertEqual(len(inst_id), 3 + 64)
+        env = json.loads(base64.urlsafe_b64decode(mid_b64 + "=" * (-len(mid_b64) % 4)))
+        self.assertEqual(env["v"], 1)
+        self.assertEqual(env["q"], "strong")
+        self.assertIn("os_machine", env["c"])
+        self.assertIn("hardware_uuid", env["c"])
+
+    def test_openai_to_anthropic_translation_and_tool_merge(self):
+        from app.desktop_client import openai_to_anthropic_payload
+
+        pld = openai_to_anthropic_payload(
+            model="freecode/free",
+            messages=[
+                {"role": "system", "content": "Be brief"},
+                {"role": "user", "content": "Check a and b"},
+                {
+                    "role": "assistant",
+                    "content": "Checking",
+                    "tool_calls": [
+                        {"id": "c1", "type": "function", "function": {"name": "read_file", "arguments": '{"path":"a"}'}},
+                        {"id": "c2", "type": "function", "function": {"name": "read_file", "arguments": '{"path":"b"}'}},
+                    ],
+                },
+                {"role": "tool", "tool_call_id": "c1", "content": "AAA"},
+                {"role": "tool", "tool_call_id": "c2", "content": "BBB"},
+            ],
+            tools=[{"type": "function", "function": {"name": "read_file", "description": "Read", "parameters": {"type": "object", "properties": {"path": {"type": "string"}}}}}],
+            tool_choice="auto",
+        )
+        self.assertEqual(pld["model"], "free")
+        self.assertEqual(pld["system"], "Be brief")
+        self.assertEqual(pld["tools"][0]["name"], "read_file")
+        self.assertIn("input_schema", pld["tools"][0])
+        self.assertEqual(pld["tool_choice"], {"type": "auto"})
+        # Both tool_results must merge into one user message
+        self.assertEqual([m["role"] for m in pld["messages"]], ["user", "assistant", "user"])
+        self.assertEqual(len(pld["messages"][2]["content"]), 2)
+        self.assertEqual(pld["messages"][2]["content"][0]["type"], "tool_result")
+
+    def test_desktop_priority_secret_redaction_and_messages_endpoint(self):
+        import time
+        from unittest.mock import patch
+        from app.desktop_auth import generate_dpop_keypair_pem, generate_synthetic_identity
+        from app.desktop_client import desktop_client
+
+        pem = generate_dpop_keypair_pem()
+        inst_id, mid_b64 = generate_synthetic_identity()
+        desk = asyncio.run(
+            pool.add_or_update_desktop(
+                access_token="desk-access-secret",
+                refresh_token="fc_rt_secret",
+                token_expires_at=time.time() + 3600,
+                dpop_private_key_pem=pem,
+                installation_id=inst_id,
+                machine_identity_b64=mid_b64,
+                label="desk-test",
+                email="desk@example.com",
+                user_id="u_desk_1",
+            )
+        )
+        pub = desk.to_public_dict()
+        self.assertEqual(pub["auth_type"], "desktop")
+        self.assertTrue(pub["has_dpop"])
+        self.assertNotIn("access_token", pub)
+        self.assertNotIn("refresh_token", pub)
+        self.assertNotIn("dpop_private_key_pem", pub)
+        # Desktop account is preferred over web accounts
+        self.assertEqual(pool.pick_candidates()[0].id, desk.id)
+
+        async def fake_stream(account, **kwargs):
+            yield {"type": "text", "text": "hi from desktop "}
+            yield {"type": "tool_call", "index": 0, "tool_call": {"id": "tu_1", "type": "function", "function": {"name": "read_file", "arguments": '{"path":"a.txt"}'}}}
+            yield {"type": "usage", "usage": {"prompt_tokens": 750, "completion_tokens": 12, "cached_tokens": 500, "reasoning_tokens": 0}}
+            yield {"type": "done", "finish_reason": "tool_calls"}
+
+        with patch.object(desktop_client, "stream_turn_events", side_effect=fake_stream):
+            r = self.client.post(
+                "/v1/chat/completions",
+                headers={"Authorization": "Bearer sk-test-env-key"},
+                json={"model": "free", "messages": [{"role": "user", "content": "read a.txt"}], "tools": [{"type": "function", "function": {"name": "read_file", "parameters": {"type": "object"}}}]},
+            )
+        self.assertEqual(r.status_code, 200, r.text)
+        data = r.json()
+        self.assertEqual(data["choices"][0]["message"]["tool_calls"][0]["function"]["name"], "read_file")
+        self.assertEqual(data["usage"]["prompt_tokens_details"]["cached_tokens"], 500)
+
+        # Native /v1/messages non-stream passthrough
+        import httpx as _httpx
+        fake_resp = _httpx.Response(
+            200,
+            json={"id": "msg_1", "type": "message", "role": "assistant", "content": [{"type": "text", "text": "hello"}], "usage": {"input_tokens": 100, "output_tokens": 5, "cache_read_input_tokens": 80}},
+            headers={"x-freecode-request-id": "req_abc"},
+        )
+
+        class _FakeClient:
+            def __init__(self, *a, **kw): pass
+            async def __aenter__(self): return self
+            async def __aexit__(self, *a): return False
+            async def post(self, *a, **kw): return fake_resp
+
+        with patch("app.routers.anthropic.httpx.AsyncClient", _FakeClient):
+            rm = self.client.post(
+                "/v1/messages",
+                headers={"x-api-key": "sk-test-env-key"},
+                json={"model": "free", "max_tokens": 64, "messages": [{"role": "user", "content": "hi"}]},
+            )
+        self.assertEqual(rm.status_code, 200, rm.text)
+        self.assertEqual(rm.headers.get("x-freecode-request-id"), "req_abc")
+        self.assertEqual(rm.json()["content"][0]["text"], "hello")
+
+        # Cleanup desktop account so sibling tests aren't affected by desktop priority
+        asyncio.run(pool.delete(desk.id))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -184,6 +184,19 @@ class Account:
     last_error_code: str | None = None
     requests_count: int = 0
     updated_at: float = field(default_factory=time.time)
+    # Dual-channel auth fields: "web" (Cookie + WS) or "desktop" (OAuth Device Flow + DPoP + Anthropic Messages)
+    auth_type: str = "web"
+    access_token: str | None = None
+    refresh_token: str | None = None
+    token_expires_at: float | None = None
+    dpop_private_key_pem: str | None = None
+    installation_id: str | None = None
+    machine_identity_b64: str | None = None
+
+    def has_valid_auth(self) -> bool:
+        if self.auth_type == "desktop":
+            return bool(self.dpop_private_key_pem and (self.refresh_token or self.access_token))
+        return bool(self.cookies)
 
     def cookie_header(self) -> str:
         return format_cookie_header(self.cookies)
@@ -205,8 +218,16 @@ class Account:
             if self.daily_resets_at is not None
             else None
         )
+        token_expires_in = (
+            max(0, int(self.token_expires_at - now))
+            if self.token_expires_at is not None
+            else None
+        )
         return {
             "id": self.id,
+            "auth_type": self.auth_type,
+            "has_dpop": bool(self.dpop_private_key_pem),
+            "token_expires_in": token_expires_in,
             "label": self.label,
             "email": self.email,
             "user_id": self.user_id,
@@ -353,6 +374,79 @@ class AccountPool:
         await self.save()
         return acc
 
+    async def add_or_update_desktop(
+        self,
+        *,
+        access_token: str,
+        refresh_token: str | None,
+        token_expires_at: float | None,
+        dpop_private_key_pem: str,
+        installation_id: str,
+        machine_identity_b64: str,
+        label: str | None = None,
+        email: str | None = None,
+        user_id: str | None = None,
+        proxy: str | None = None,
+        max_concurrency: int = 0,
+        enabled: bool = True,
+    ) -> Account:
+        now = time.time()
+        existing = None
+        if user_id:
+            for a in self._accounts.values():
+                if a.auth_type == "desktop" and a.user_id == user_id:
+                    existing = a
+                    break
+        if existing:
+            existing.access_token = access_token
+            if refresh_token:
+                existing.refresh_token = refresh_token
+            existing.token_expires_at = token_expires_at
+            existing.dpop_private_key_pem = dpop_private_key_pem
+            existing.installation_id = installation_id
+            existing.machine_identity_b64 = machine_identity_b64
+            if label is not None:
+                existing.label = label.strip() or existing.label
+            if email:
+                existing.email = email
+            if proxy is not None:
+                existing.proxy = proxy.strip() or None
+            existing.max_concurrency = max(0, int(max_concurrency))
+            existing.enabled = enabled
+            existing.cooldown_until = 0.0
+            existing.last_error = None
+            existing.last_error_code = None
+            existing.last_seen_at = now
+            existing.updated_at = now
+            await self.save()
+            return existing
+
+        acc_id = f"fcd_{secrets.token_hex(5)}"
+        effective_proxy = (proxy.strip() if proxy is not None else settings.default_proxy) or None
+        acc = Account(
+            id=acc_id,
+            cookies={},
+            auth_type="desktop",
+            access_token=access_token,
+            refresh_token=refresh_token,
+            token_expires_at=token_expires_at,
+            dpop_private_key_pem=dpop_private_key_pem,
+            installation_id=installation_id,
+            machine_identity_b64=machine_identity_b64,
+            label=(label.strip() if label else (email or acc_id)),
+            email=email,
+            user_id=user_id,
+            proxy=effective_proxy,
+            enabled=enabled,
+            max_concurrency=max(0, int(max_concurrency)),
+            last_seen_at=now,
+            updated_at=now,
+        )
+        self._accounts[acc.id] = acc
+        self._locks[acc.id] = asyncio.Lock()
+        await self.save()
+        return acc
+
     async def delete(self, account_id: str) -> bool:
         if account_id not in self._accounts:
             return False
@@ -362,20 +456,26 @@ class AccountPool:
         await self.save()
         return True
 
-    def pick_candidates(self, exclude_ids: set[str] | None = None) -> list[Account]:
+    def pick_candidates(
+        self,
+        exclude_ids: set[str] | None = None,
+        *,
+        auth_type: str | None = None,
+    ) -> list[Account]:
         now = time.time()
         excluded = exclude_ids or set()
         eligible: list[Account] = []
         for acc in self._accounts.values():
-            if not acc.enabled or acc.id in excluded or not acc.cookies:
+            if not acc.enabled or acc.id in excluded or not acc.has_valid_auth():
+                continue
+            if auth_type and acc.auth_type != auth_type:
                 continue
             if acc.cooldown_until > now:
                 continue
-            if acc.session_expires_at is not None and acc.session_expires_at <= now:
+            if acc.auth_type == "web" and acc.session_expires_at is not None and acc.session_expires_at <= now:
                 continue
             if acc.max_concurrency > 0 and self._active_slots.get(acc.id, 0) >= acc.max_concurrency:
                 continue
-            # Reset stale daily ratio view locally if window elapsed
             if acc.daily_resets_at is not None and acc.daily_resets_at <= now:
                 acc.daily_used_ratio = 0.0
             elif acc.daily_used_ratio is not None and acc.daily_used_ratio >= 0.999:
@@ -385,29 +485,36 @@ class AccountPool:
         if not eligible:
             return []
 
-        # Round-robin base, gently favoring accounts with lower active load & lower daily usage
         n = len(eligible)
         start = self._rr_index % n
         self._rr_index = (self._rr_index + 1) % max(1, n)
         rotated = eligible[start:] + eligible[:start]
         rotated.sort(
             key=lambda a: (
+                0 if a.auth_type == "desktop" else 1,
                 self._active_slots.get(a.id, 0),
                 a.daily_used_ratio if a.daily_used_ratio is not None else 0.0,
             )
         )
         return rotated
 
-    def has_busy_eligible_account(self, exclude_ids: set[str] | None = None) -> bool:
+    def has_busy_eligible_account(
+        self,
+        exclude_ids: set[str] | None = None,
+        *,
+        auth_type: str | None = None,
+    ) -> bool:
         """True if at least one healthy account exists and is only waiting on concurrency slots."""
         now = time.time()
         excluded = exclude_ids or set()
         for acc in self._accounts.values():
-            if not acc.enabled or acc.id in excluded or not acc.cookies:
+            if not acc.enabled or acc.id in excluded or not acc.has_valid_auth():
+                continue
+            if auth_type and acc.auth_type != auth_type:
                 continue
             if acc.cooldown_until > now:
                 continue
-            if acc.session_expires_at is not None and acc.session_expires_at <= now:
+            if acc.auth_type == "web" and acc.session_expires_at is not None and acc.session_expires_at <= now:
                 continue
             if acc.daily_resets_at is not None and acc.daily_resets_at <= now:
                 acc.daily_used_ratio = 0.0

@@ -248,7 +248,8 @@
           </select>
         </div>
         <div class="row">
-          <button class="primary" onclick="openImportModal(false)">+ 导入 Cookie</button>
+          <button class="primary" onclick="openDeviceModal()">+ 设备登录 (Desktop)</button>
+          <button onclick="openImportModal(false)">+ 导入 Cookie</button>
           <button onclick="openImportModal(true)">批量导入</button>
           <button onclick="openExportModal(false)">导出账号</button>
           <button onclick="refreshAllAccounts()">全部保活刷新</button>
@@ -443,6 +444,39 @@
       </div>
     </div>
   </section>
+</div>
+
+<!-- DEVICE LOGIN MODAL (Desktop DPoP) -->
+<div id="deviceModal" class="modal-bg hidden" onclick="if(event.target===this)closeDeviceModal()">
+  <div class="modal">
+    <div class="card-head">
+      <h2>设备登录（Desktop 原生推理通道）</h2>
+      <button class="sm" onclick="closeDeviceModal()">关闭</button>
+    </div>
+    <div class="hint" style="margin-bottom:10px;line-height:1.6;">
+      推荐：通过 OAuth Device Flow + RFC 9449 DPoP (ES256) 授权接入 <code>api.freecode.sh</code> 原生 Anthropic 推理接口。<br>
+      无需装插件、<b>无 16k 字符限制、无 9.7k 强制云端提示词、支持原生工具调用与 Prompt Caching</b>，且自带 <code>refresh_token</code> 自动续期。
+    </div>
+    <div id="deviceSetupForm">
+      <div class="grid-2">
+        <div class="field"><label>备注名（可选）</label><input id="devLabel" placeholder="如 desktop-01（留空自动用邮箱）" /></div>
+        <div class="field"><label>代理（可选，http:// 或 socks5://）</label><input id="devProxy" placeholder="留空直连" /></div>
+      </div>
+      <div class="field"><label>并发上限（0 = 无限）</label><input id="devConc" type="number" min="0" value="0" /></div>
+      <button id="devStartBtn" class="primary" onclick="startDeviceLogin()">申请设备码</button>
+    </div>
+    <div id="devicePendingBox" class="hidden" style="margin-top:10px;">
+      <div style="background:#0e141f;border:1px solid var(--border);border-radius:10px;padding:14px;text-align:center;">
+        <div class="hint">请在浏览器打开授权链接并确认设备码：</div>
+        <div id="devUserCode" class="mono" style="font-size:26px;font-weight:700;letter-spacing:3px;color:var(--accent-h);margin:10px 0;">-</div>
+        <div class="row" style="justify-content:center;gap:8px;margin-bottom:10px;">
+          <button class="sm" onclick="copyText($('devUserCode').textContent)">复制设备码</button>
+          <a id="devOpenLink" href="#" target="_blank" rel="noopener noreferrer"><button class="sm primary">打开授权页面 ↗</button></a>
+        </div>
+        <div id="devStatusText" class="hint">等待你在浏览器中完成授权...</div>
+      </div>
+    </div>
+  </div>
 </div>
 
 <!-- IMPORT MODAL -->
@@ -788,19 +822,36 @@ function renderAccounts() {
       : a.cooldown_seconds > 0
       ? `<span class="badge warn">冷却 ${a.cooldown_seconds}s</span>`
       : `<span class="badge ok">可用 (${concStr})</span>`;
-    const expBadge = a.session_expires_in == null
+    const isDesk = a.auth_type === "desktop";
+    const typeBadge = isDesk
+      ? `<span class="badge ok" style="font-size:10px;padding:1px 6px;margin-left:6px;">Desktop</span>`
+      : `<span class="badge" style="font-size:10px;padding:1px 6px;margin-left:6px;background:#1e293b;color:#94a3b8;">Web</span>`;
+    const expBadge = isDesk
+      ? `<span class="badge ok">自动续期</span>`
+      : a.session_expires_in == null
       ? "-"
       : `<span class="${a.expiring_soon ? 'badge warn' : ''}">${fmtDur(a.session_expires_in)}</span>`;
-    const cloud = a.cloud_limit_ms
+    const cloud = isDesk
+      ? `<span style="color:#6ee7b7">原生推理</span>`
+      : a.cloud_limit_ms
       ? `${Math.round((a.cloud_used_ms||0)/60000)}/${Math.round(a.cloud_limit_ms/60000)}m`
       : "-";
+    const subMeta = isDesk
+      ? `请求 ${a.requests_count} · DPoP ES256`
+      : `请求 ${a.requests_count} · ${(a.cookie_keys||[]).length} cookies`;
+    const cloudHint = isDesk
+      ? `无 16k 限制`
+      : `存储 ${a.storage_fill ?? "-"}%`;
+    const expHint = isDesk
+      ? (a.token_expires_in != null ? `Token ${fmtDur(a.token_expires_in)}` : '')
+      : (a.session_expires_at ? fmtTime(a.session_expires_at) : '');
     return `<tr>
       <td><input type="checkbox" ${selectedIds.has(a.id)?'checked':''} onchange="toggleSelectOne('${a.id}', this.checked)" /></td>
-      <td><b>${esc(a.label || a.email || a.id)}</b><div class="mono hint">${esc(a.email || a.id)}</div><div class="hint">请求 ${a.requests_count} · ${(a.cookie_keys||[]).length} cookies</div></td>
+      <td><b>${esc(a.label || a.email || a.id)}</b>${typeBadge}<div class="mono hint">${esc(a.email || a.id)}</div><div class="hint">${subMeta}</div></td>
       <td>${statusBadge}<div class="hint">并发上限: ${(!a.max_concurrency||a.max_concurrency<=0)?'无限':a.max_concurrency}</div></td>
-      <td>${expBadge}<div class="hint">${a.session_expires_at ? esc(fmtTime(a.session_expires_at)) : ''}</div></td>
+      <td>${expBadge}<div class="hint">${esc(expHint)}</div></td>
       <td>${pct == null ? "-" : `${pct.toFixed(2)}%<div class="bar"><span class="${barCls}" style="width:${Math.max(1, pct)}%"></span></div>`}<div class="hint">${a.daily_resets_in!=null ? '重置 '+fmtDur(a.daily_resets_in) : ''}</div></td>
-      <td class="mono">${cloud}<div class="hint">存储 ${a.storage_fill ?? "-"}%</div></td>
+      <td class="mono">${cloud}<div class="hint">${cloudHint}</div></td>
       <td class="mono" style="font-size:11.5px">${esc(a.proxy || "直连")}</td>
       <td style="max-width:190px;color:${a.last_error?'var(--err)':'var(--muted)'};font-size:11.5px;word-break:break-word;">${esc(a.last_error || "-")}</td>
       <td style="white-space:nowrap">
@@ -814,6 +865,87 @@ function renderAccounts() {
       </td>
     </tr>`;
   }).join("");
+}
+
+let devPollTimer = null;
+let devActiveFlowId = null;
+function openDeviceModal() {
+  stopDevicePoll();
+  $("deviceSetupForm").classList.remove("hidden");
+  $("devicePendingBox").classList.add("hidden");
+  $("devStartBtn").disabled = false;
+  $("devStartBtn").textContent = "申请设备码";
+  $("deviceModal").classList.remove("hidden");
+}
+function closeDeviceModal() {
+  stopDevicePoll();
+  $("deviceModal").classList.add("hidden");
+}
+function stopDevicePoll() {
+  if (devPollTimer) { clearTimeout(devPollTimer); devPollTimer = null; }
+  devActiveFlowId = null;
+}
+async function startDeviceLogin() {
+  const btn = $("devStartBtn");
+  btn.disabled = true; btn.textContent = "申请中...";
+  try {
+    const r = await api("/admin/desktop/device/start", {
+      method: "POST",
+      body: JSON.stringify({ proxy: $("devProxy").value.trim() || null }),
+    });
+    devActiveFlowId = r.flow_id;
+    $("devUserCode").textContent = r.user_code;
+    $("devOpenLink").href = r.verification_uri_complete || r.verification_uri;
+    $("devStatusText").textContent = "等待你在浏览器中确认授权（每 " + (r.interval || 5) + " 秒自动检测）...";
+    $("deviceSetupForm").classList.add("hidden");
+    $("devicePendingBox").classList.remove("hidden");
+    scheduleDevicePoll(r.interval || 5);
+  } catch (e) {
+    toast(e.message, "err");
+    btn.disabled = false; btn.textContent = "申请设备码";
+  }
+}
+function scheduleDevicePoll(intervalSec) {
+  stopDevicePollKeepId();
+  devPollTimer = setTimeout(pollDeviceLogin, Math.max(2, intervalSec) * 1000);
+}
+function stopDevicePollKeepId() {
+  if (devPollTimer) { clearTimeout(devPollTimer); devPollTimer = null; }
+}
+async function pollDeviceLogin() {
+  const fid = devActiveFlowId;
+  if (!fid) return;
+  try {
+    const r = await api("/admin/desktop/device/poll", {
+      method: "POST",
+      body: JSON.stringify({
+        flow_id: fid,
+        label: $("devLabel").value.trim() || null,
+        proxy: $("devProxy").value.trim() || null,
+        max_concurrency: Math.max(0, Number($("devConc").value) || 0),
+      }),
+    });
+    if (devActiveFlowId !== fid) return;
+    if (r.status === "ok") {
+      stopDevicePoll();
+      closeDeviceModal();
+      toast("Desktop 账号授权成功并已入池" + (r.warning ? `（警告: ${r.warning}）` : ""));
+      await refreshAll();
+      return;
+    }
+    if (r.status === "expired" || r.status === "denied") {
+      stopDevicePoll();
+      $("devStatusText").textContent = r.message || "授权已取消或过期，请关闭重试";
+      toast($("devStatusText").textContent, "err");
+      return;
+    }
+    $("devStatusText").textContent = "等待你在浏览器中确认授权...";
+    scheduleDevicePoll(r.interval || 5);
+  } catch (e) {
+    if (devActiveFlowId !== fid) return;
+    $("devStatusText").textContent = "轮询异常，继续重试: " + e.message;
+    scheduleDevicePoll(6);
+  }
 }
 
 async function submitSingleImport() {

@@ -13,8 +13,9 @@ from fastapi.responses import FileResponse
 
 from .accounts import pool
 from .config import settings
+from .desktop_client import desktop_client
 from .freecode_client import FreecodeError, freecode_client
-from .routers import admin, openai, responses
+from .routers import admin, anthropic, openai, responses
 
 logger = logging.getLogger("freecode2api")
 if not logger.handlers:
@@ -28,17 +29,20 @@ STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 
 async def _run_keepalive_pass() -> None:
     for acc in pool.list_accounts():
-        if not acc.enabled or not acc.cookies:
+        if not acc.enabled or not acc.has_valid_auth():
             continue
         try:
-            async with freecode_client._make_client(acc, timeout=25.0) as client:
-                await freecode_client.get_session(acc, client=client)
-                await asyncio.gather(
-                    freecode_client.sync_usage(acc, client=client),
-                    freecode_client.sync_cloud_and_storage(acc, client=client),
-                    return_exceptions=True,
-                )
-            await freecode_client.maybe_auto_clean_storage(acc)
+            if acc.auth_type == "desktop":
+                await desktop_client.sync_account(acc)
+            else:
+                async with freecode_client._make_client(acc, timeout=25.0) as client:
+                    await freecode_client.get_session(acc, client=client)
+                    await asyncio.gather(
+                        freecode_client.sync_usage(acc, client=client),
+                        freecode_client.sync_cloud_and_storage(acc, client=client),
+                        return_exceptions=True,
+                    )
+                await freecode_client.maybe_auto_clean_storage(acc)
         except FreecodeError as exc:
             await pool.mark_error(
                 acc,
@@ -94,6 +98,7 @@ if settings.cors_origins:
 app.include_router(admin.router)
 app.include_router(openai.router)
 app.include_router(responses.router)
+app.include_router(anthropic.router)
 
 
 @app.get("/", include_in_schema=False)
@@ -109,8 +114,9 @@ async def health() -> dict[str, object]:
     ready = [
         a
         for a in enabled
-        if a.cooldown_until <= now
-        and (a.session_expires_at is None or a.session_expires_at > now)
+        if a.has_valid_auth()
+        and a.cooldown_until <= now
+        and (a.auth_type == "desktop" or a.session_expires_at is None or a.session_expires_at > now)
     ]
     return {
         "status": "ok",

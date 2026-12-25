@@ -13,6 +13,8 @@ from pydantic import BaseModel
 from ..accounts import Account, parse_cookie_input, pool
 from ..auth import SESSION_COOKIE_NAME, create_session_token, require_admin_auth
 from ..config import settings
+from ..desktop_auth import device_flows, exchange_device_code, start_device_flow
+from ..desktop_client import desktop_client
 from ..freecode_client import FreecodeError, freecode_client
 from ..store import store
 from .openai import collect_chat_completion, make_chat_sse_response
@@ -423,13 +425,88 @@ async def batch_update_accounts(req: BatchUpdateAccountsRequest, _: str = Depend
     return {"updated": updated}
 
 
+class DesktopDeviceStartRequest(BaseModel):
+    proxy: str | None = None
+
+
+class DesktopDevicePollRequest(BaseModel):
+    flow_id: str
+    label: str | None = None
+    proxy: str | None = None
+    max_concurrency: int = 0
+
+
+@router.post("/desktop/device/start")
+async def desktop_device_start(
+    req: DesktopDeviceStartRequest,
+    _: str = Depends(require_admin_auth),
+) -> dict[str, Any]:
+    try:
+        flow = await start_device_flow(proxy=req.proxy or settings.default_proxy or None)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    return {
+        "flow_id": flow.flow_id,
+        "user_code": flow.user_code,
+        "verification_uri": flow.verification_uri,
+        "verification_uri_complete": flow.verification_uri_complete,
+        "expires_in": max(0, int(flow.expires_at - time.time())),
+        "interval": flow.interval,
+    }
+
+
+@router.post("/desktop/device/poll")
+async def desktop_device_poll(
+    req: DesktopDevicePollRequest,
+    _: str = Depends(require_admin_auth),
+) -> dict[str, Any]:
+    flow = device_flows.get(req.flow_id)
+    if not flow:
+        return {"status": "expired", "message": "设备码会话不存在或已过期，请重新发起"}
+    try:
+        status, data = await exchange_device_code(flow)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    if status in ("pending", "slow_down"):
+        return {"status": status, "interval": flow.interval}
+    if status in ("expired", "denied"):
+        device_flows.remove(flow.flow_id)
+        return {"status": status, "message": "授权已过期" if status == "expired" else "用户拒绝授权"}
+
+    access_token = str(data["access_token"])
+    refresh_token = str(data.get("refresh_token") or "") or None
+    expires_at = time.time() + int(data.get("expires_in") or 3600)
+    acc = await pool.add_or_update_desktop(
+        access_token=access_token,
+        refresh_token=refresh_token,
+        token_expires_at=expires_at,
+        dpop_private_key_pem=flow.dpop_private_key_pem,
+        installation_id=flow.installation_id,
+        machine_identity_b64=flow.machine_identity_b64,
+        label=req.label,
+        proxy=(req.proxy if req.proxy is not None else flow.proxy),
+        max_concurrency=req.max_concurrency,
+    )
+    device_flows.remove(flow.flow_id)
+    sync_warning = None
+    try:
+        await desktop_client.sync_account(acc)
+    except FreecodeError as exc:
+        sync_warning = exc.message
+    return {
+        "status": "ok",
+        "account": acc.to_public_dict(pool.get_active_concurrency(acc.id)),
+        "warning": sync_warning,
+    }
+
+
 @router.post("/accounts/{account_id}/refresh")
 async def refresh_account(account_id: str, _: str = Depends(require_admin_auth)) -> dict[str, Any]:
     acc = pool.get_account(account_id)
     if not acc:
         raise HTTPException(status_code=404, detail="Account not found")
     try:
-        data = await freecode_client.sync_account_full(acc)
+        data = await (desktop_client.sync_account(acc) if acc.auth_type == "desktop" else freecode_client.sync_account_full(acc))
         return {
             "ok": True,
             "account": acc.to_public_dict(pool.get_active_concurrency(acc.id)),
@@ -454,7 +531,10 @@ async def batch_refresh_accounts(req: BatchIdsRequest, _: str = Depends(require_
     async def _one(acc: Account) -> dict[str, Any]:
         async with sem:
             try:
-                await freecode_client.sync_account_full(acc)
+                if acc.auth_type == "desktop":
+                    await desktop_client.sync_account(acc)
+                else:
+                    await freecode_client.sync_account_full(acc)
                 return {"id": acc.id, "ok": True}
             except FreecodeError as exc:
                 await pool.mark_error(
@@ -526,7 +606,7 @@ async def test_account(
     t0 = time.monotonic()
     if req.mode == "session":
         try:
-            data = await freecode_client.sync_account_full(acc)
+            data = await (desktop_client.sync_account(acc) if acc.auth_type == "desktop" else freecode_client.sync_account_full(acc))
             return {
                 "ok": True,
                 "mode": "session",
@@ -543,23 +623,38 @@ async def test_account(
     fallback_from: str | None = None
     try:
         async with pool.acquire_slot(acc):
-            async with pool.get_lock(acc.id):
-                async for ev in freecode_client.stream_turn(
+            if acc.auth_type == "desktop":
+                async for ev in desktop_client.stream_turn_events(
                     acc,
-                    text=req.prompt,
-                    funded_model=req.model or "free",
+                    model=req.model or "free",
+                    messages=[{"role": "user", "content": req.prompt}],
                     timeout_seconds=90,
                 ):
-                    if ev.kind == "text":
-                        text_chunks.append(ev.text)
-                    elif ev.kind == "reasoning":
-                        reason_chunks.append(ev.text)
-                    elif ev.kind == "usage":
-                        usage = ev.usage
-                    elif ev.kind == "fallback":
-                        fallback_from = ev.fallback_from
+                    if ev["type"] == "text":
+                        text_chunks.append(ev["text"])
+                    elif ev["type"] == "reasoning":
+                        reason_chunks.append(ev["text"])
+                    elif ev["type"] == "usage":
+                        usage = ev["usage"]
+            else:
+                async with pool.get_lock(acc.id):
+                    async for ev in freecode_client.stream_turn(
+                        acc,
+                        text=req.prompt,
+                        funded_model=req.model or "free",
+                        timeout_seconds=90,
+                    ):
+                        if ev.kind == "text":
+                            text_chunks.append(ev.text)
+                        elif ev.kind == "reasoning":
+                            reason_chunks.append(ev.text)
+                        elif ev.kind == "usage":
+                            usage = ev.usage
+                        elif ev.kind == "fallback":
+                            fallback_from = ev.fallback_from
         await pool.mark_success(acc)
-        asyncio.create_task(freecode_client.sync_usage(acc))
+        if acc.auth_type != "desktop":
+            asyncio.create_task(freecode_client.sync_usage(acc))
         return {
             "ok": True,
             "mode": "chat",
@@ -590,7 +685,7 @@ async def refresh_models(_: str = Depends(require_admin_auth)) -> dict[str, Any]
     last_err: str | None = None
     for acc in candidates[:3]:
         try:
-            data = await freecode_client.get_funded_models(acc, force=True)
+            data = await (desktop_client.get_funded_models(acc) if acc.auth_type == "desktop" else freecode_client.get_funded_models(acc, force=True))
             return data
         except FreecodeError as exc:
             last_err = exc.message

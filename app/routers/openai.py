@@ -126,14 +126,8 @@ async def execute_completion_events(
 ) -> AsyncIterator[dict[str, Any]]:
     """Unified streaming execution engine shared by /v1/chat/completions, /v1/responses, and /admin/playground/chat."""
     upstream_model = resolve_model_id(model)
-    prompt_text, files, tools_enabled, alias_to_orig = build_prompt_payload(
-        messages,
-        tools=tools,
-        tool_choice=tool_choice,
-    )
-    if not prompt_text.strip() and not files:
-        yield {"type": "error", "code": "invalid_request", "message": "prompt text cannot be empty", "status": 400}
-        return
+    tools_enabled = bool(tools) and tool_choice != "none"
+    web_payload_cache: tuple[str, list[dict[str, str]], bool, dict[str, str]] | None = None
 
     preview = _prompt_preview(messages)
     started = time.monotonic()
@@ -187,73 +181,113 @@ async def execute_completion_events(
             try:
                 async with contextlib.AsyncExitStack() as stack:
                     await stack.enter_async_context(pool.acquire_slot(account))
-                    # Serialize turns per account by default so overlapping requests queue cleanly
-                    # instead of triggering upstream 409 workspace_turn_busy on the warm project.
-                    if settings.serialize_per_account or account.max_concurrency == 1 or not settings.reset_chat_per_request:
-                        await stack.enter_async_context(pool.get_lock(account.id))
-                    for busy_attempt in range(4):
-                        parser = ToolCallStreamParser(enabled=tools_enabled, alias_to_orig=alias_to_orig)
-                        tool_idx = 0
-                        finish_reason = "stop"
-                        try:
-                            async with contextlib.aclosing(
-                                freecode_client.stream_turn(
-                                    account,
-                                    text=prompt_text,
-                                    funded_model=upstream_model,
-                                    files=files,
-                                )
-                            ) as stream_iter:
-                                async for ev in stream_iter:
-                                    if ev.kind == "fallback":
-                                        fallback_from = ev.fallback_from
-                                        continue
-                                    if ev.kind == "usage":
-                                        usage_raw = ev.usage
-                                        continue
-                                    if ev.kind == "reasoning" and ev.text:
-                                        emitted_any = True
-                                        yield {"type": "reasoning", "text": ev.text}
-                                        continue
-                                    if ev.kind == "text" and ev.text:
-                                        out_text, tool_calls = parser.feed(ev.text)
-                                        if out_text:
+                    if account.auth_type == "desktop":
+                        from ..desktop_client import desktop_client
+
+                        async with contextlib.aclosing(
+                            desktop_client.stream_turn_events(
+                                account,
+                                model=upstream_model,
+                                messages=messages,
+                                tools=tools,
+                                tool_choice=tool_choice,
+                            )
+                        ) as d_iter:
+                            async for ev in d_iter:
+                                et = ev["type"]
+                                if et == "usage":
+                                    usage_raw = ev["usage"]
+                                elif et == "done":
+                                    finish_reason = ev.get("finish_reason") or "stop"
+                                    break
+                                elif et == "tool_call":
+                                    emitted_any = True
+                                    total_tool_calls += 1
+                                    yield ev
+                                else:
+                                    emitted_any = True
+                                    yield ev
+                        busy_retry_done = True
+                    else:
+                        if web_payload_cache is None:
+                            web_payload_cache = build_prompt_payload(
+                                messages,
+                                tools=tools,
+                                tool_choice=tool_choice,
+                            )
+                        prompt_text, files, tools_enabled, alias_to_orig = web_payload_cache
+                        if not prompt_text.strip() and not files:
+                            yield {"type": "error", "code": "invalid_request", "message": "prompt text cannot be empty", "status": 400}
+                            return
+                        # Serialize turns per account by default so overlapping requests queue cleanly
+                        # instead of triggering upstream 409 workspace_turn_busy on the warm project.
+                        if settings.serialize_per_account or account.max_concurrency == 1 or not settings.reset_chat_per_request:
+                            await stack.enter_async_context(pool.get_lock(account.id))
+                        for busy_attempt in range(4):
+                            parser = ToolCallStreamParser(enabled=tools_enabled, alias_to_orig=alias_to_orig)
+                            tool_idx = 0
+                            finish_reason = "stop"
+                            try:
+                                async with contextlib.aclosing(
+                                    freecode_client.stream_turn(
+                                        account,
+                                        text=prompt_text,
+                                        funded_model=upstream_model,
+                                        files=files,
+                                    )
+                                ) as stream_iter:
+                                    async for ev in stream_iter:
+                                        if ev.kind == "fallback":
+                                            fallback_from = ev.fallback_from
+                                            continue
+                                        if ev.kind == "usage":
+                                            usage_raw = ev.usage
+                                            continue
+                                        if ev.kind == "reasoning" and ev.text:
                                             emitted_any = True
-                                            yield {"type": "text", "text": out_text}
-                                        for tc in tool_calls:
-                                            emitted_any = True
-                                            total_tool_calls += 1
-                                            yield {"type": "tool_call", "index": tool_idx, "tool_call": tc}
-                                            tool_idx += 1
-                                        continue
-                                    if ev.kind == "done":
-                                        finish_reason = ev.finish_reason or "stop"
-                                        break
-                            busy_retry_done = True
-                            break
-                        except FreecodeError as exc:
-                            if exc.code in busy_codes and not emitted_any and busy_attempt < 3:
-                                await asyncio.sleep(2.5 * (busy_attempt + 1))
-                                continue
-                            raise
+                                            yield {"type": "reasoning", "text": ev.text}
+                                            continue
+                                        if ev.kind == "text" and ev.text:
+                                            out_text, tool_calls = parser.feed(ev.text)
+                                            if out_text:
+                                                emitted_any = True
+                                                yield {"type": "text", "text": out_text}
+                                            for tc in tool_calls:
+                                                emitted_any = True
+                                                total_tool_calls += 1
+                                                yield {"type": "tool_call", "index": tool_idx, "tool_call": tc}
+                                                tool_idx += 1
+                                            continue
+                                        if ev.kind == "done":
+                                            finish_reason = ev.finish_reason or "stop"
+                                            break
+                                busy_retry_done = True
+                                break
+                            except FreecodeError as exc:
+                                if exc.code in busy_codes and not emitted_any and busy_attempt < 3:
+                                    await asyncio.sleep(2.5 * (busy_attempt + 1))
+                                    continue
+                                raise
 
                 if not busy_retry_done:
                     continue
 
-                tail_text, tail_calls = parser.finalize()
-                if tail_text:
-                    yield {"type": "text", "text": tail_text}
-                for tc in tail_calls:
-                    total_tool_calls += 1
-                    yield {"type": "tool_call", "index": tool_idx, "tool_call": tc}
-                    tool_idx += 1
+                if account.auth_type != "desktop":
+                    tail_text, tail_calls = parser.finalize()
+                    if tail_text:
+                        yield {"type": "text", "text": tail_text}
+                    for tc in tail_calls:
+                        total_tool_calls += 1
+                        yield {"type": "tool_call", "index": tool_idx, "tool_call": tc}
+                        tool_idx += 1
 
                 if total_tool_calls > 0:
                     finish_reason = "tool_calls"
 
                 duration_ms = int((time.monotonic() - started) * 1000)
                 await pool.mark_success(account)
-                asyncio.create_task(_bg_refresh_usage(account))
+                if account.auth_type != "desktop":
+                    asyncio.create_task(_bg_refresh_usage(account))
                 await store.record_usage(
                     model=model,
                     upstream_model=upstream_model,

@@ -57,10 +57,14 @@
 
 ## 核心特性
 
-- **双协议 OpenAI 兼容**
+- **双协议/三协议 OpenAI + Anthropic 兼容**
   - `GET /v1/models`、`GET /v1/models/{model_id}`（动态同步上游 `funded-models`，并露出自定义模型映射）
   - `POST /v1/chat/completions`（流式 SSE / 非流式、`reasoning_content`、真实 `usage`、兼容旧版 `functions` / `function_call`）
   - `POST /v1/responses`（兼容流式 SSE 事件、`function_call` / `custom_tool_call` / `local_shell_call` / `shell_call` 及对应 `*_output` 回合闭环）
+  - `POST /v1/messages`（**新增**：Desktop DPoP 账号直通原生 Anthropic Messages，支持 Claude Code 等客户端，带 `x-freecode-request-id` / `x-freecode-model-tier` 透传）
+- **双通道架构：Desktop DPoP 原生 + Web Cookie 共存**
+  - **Desktop 通道（推荐，免装桌面端）**：管理面板点击 **「+ 设备登录 (Desktop)」**，浏览器打开链接输码确认即可入池（OAuth Device Flow + RFC 9449 ES256 DPoP + 每账号独立合成强指纹 + `refresh_token` 自动轮换续期）。直走 `api.freecode.sh/api/workspace/inference/v1/messages`：**无 16k 单条限制、无 9.7k 强制云端提示词、原生 `tools` / `tool_use` 与 Prompt Caching**。调度时自动优先选取健康 Desktop 账号。
+  - **Web 通道（兼容保留）**：浏览器 Cookie + WebSocket，配合 `<<<RELAY>>>` 桥接、自动分片与 Chrome 扩展照常可用。
 - **抗劫持 `<<<RELAY>>>` 工具调用桥接**
   - 针对上游云端 Agent 容易误触原生工具调用槽（报 `No tool named ... available`）的问题，采用 **`<<<RELAY>>>...<<<END_RELAY>>>` 纯文本中继协议 + `host_fn_*` 双向别名映射 + 防沙箱提示词**（同时向后兼容 `<tool_call>` 解析），避免误触云端 `/workspace` 或盲目推荐 `freecode-desktop`。
   - 工具定义 JSON 自动紧凑压缩（去缩进与空描述），节省 40%～60% 字符数。
@@ -357,3 +361,4 @@ curl http://127.0.0.1:18710/v1/chat/completions \
 - 开源协议：[MIT License](./LICENSE)
 - 第三方组件许可证清单：[NOTICE](./NOTICE)
 - 社区交流：[LINUX DO](https://linux.do/)（感谢社区的分享与交流，欢迎前往讨论反馈）
+- 协议致谢：Desktop 通道（OAuth Device Flow / RFC 9449 DPoP / `api.freecode.sh` 原生推理接口）的公开协议研究参考了 [`2951461586/FreeCode2API`](https://github.com/2951461586/FreeCode2API)（作者 `lizi`）的文档说明，本项目相关代码全部使用 Python 独立实现。

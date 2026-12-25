@@ -22,7 +22,7 @@ jobs:
           pip install -r requirements.txt
       - name: Compile check
         run: |
-          python -m py_compile app/config.py app/store.py app/auth.py app/accounts.py app/freecode_client.py app/prompt_bridge.py app/main.py app/routers/openai.py app/routers/responses.py app/routers/admin.py probe_live.py tests/test_local.py
+          python -m py_compile app/config.py app/store.py app/auth.py app/accounts.py app/desktop_auth.py app/desktop_client.py app/freecode_client.py app/prompt_bridge.py app/main.py app/routers/openai.py app/routers/responses.py app/routers/anthropic.py app/routers/admin.py probe_live.py tests/test_local.py
       - name: Validate extension manifest and JS
         run: |
           python -c "import json, pathlib; json.loads(pathlib.Path('extension/manifest.json').read_text(encoding='utf-8'))"
