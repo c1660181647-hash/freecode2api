@@ -174,26 +174,30 @@ class TestPromptBridge(unittest.TestCase):
         ]
         text, _, tools_on, alias_map = build_prompt_payload(msgs, tools=tools, tool_choice="auto")
         self.assertTrue(tools_on)
-        self.assertIn("EXTERNAL HOST BRIDGE", text)
-        self.assertIn("Do NOT call any of your built-in tools", text)
+        self.assertIn("WINDOWS/LOCAL RELAY PROTOCOL", text)
+        self.assertIn("<<<RELAY>>>", text)
+        self.assertIn("DO NOT invoke any tool, command, or function", text)
         self.assertIn("host_fn_read_file", text)
         self.assertEqual(alias_map, {"host_fn_read_file": "read_file"})
         self.assertIn("[External Host Tool Result id=call_1 name=host_fn_read_file]", text)
         self.assertIn("hello world", text)
 
-        # Verify alias unmaps cleanly back to original tool name
+        # Verify both <<<RELAY>>> and legacy <tool_call> unmap cleanly back to original tool name
         parser = ToolCallStreamParser(enabled=True, alias_to_orig=alias_map)
-        _, calls = parser.feed('<tool_call>{"name":"host_fn_read_file","arguments":{"path":"b.txt"}}</tool_call>')
+        _, calls = parser.feed('<<<RELAY>>>{"action":"host_fn_read_file","params":{"path":"b.txt"}}<<<END_RELAY>>>')
         self.assertEqual(calls[0]["function"]["name"], "read_file")
+        self.assertEqual(json.loads(calls[0]["function"]["arguments"]), {"path": "b.txt"})
+        _, calls2 = parser.feed('<tool_call>{"name":"host_fn_read_file","arguments":{"path":"c.txt"}}</tool_call>')
+        self.assertEqual(calls2[0]["function"]["name"], "read_file")
 
     def test_streaming_tool_call_parser_split_boundaries(self):
         parser = ToolCallStreamParser(enabled=True)
         chunks = [
             "Let me check ",
-            "<to",
-            "ol_call>{\"name\":\"get_time\",",
-            "\"arguments\":{\"tz\":\"UTC\"}}",
-            "</tool_call> and ",
+            "<<<RE",
+            "LAY>>>{\"action\":\"get_time\",",
+            "\"params\":{\"tz\":\"UTC\"}}",
+            "<<<END_RELAY>>> and ",
             "<tool_call>```json\n{\"name\":\"ping\",\"arguments\":{}}\n```</tool_call>",
         ]
         texts = []

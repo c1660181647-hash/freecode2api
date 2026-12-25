@@ -5,10 +5,15 @@ import re
 import secrets
 from typing import Any
 
-TOOL_OPEN_TAG = "<tool_call>"
-TOOL_CLOSE_TAG = "</tool_call>"
+TOOL_OPEN_TAG = "<<<RELAY>>>"
+TOOL_CLOSE_TAG = "<<<END_RELAY>>>"
+LEGACY_OPEN_TAG = "<tool_call>"
+LEGACY_CLOSE_TAG = "</tool_call>"
 ALIAS_PREFIX = "host_fn_"
-_TOOL_BLOCK_RE = re.compile(r"<tool_call>\s*(.*?)\s*</tool_call>", re.DOTALL | re.IGNORECASE)
+_TOOL_BLOCK_RE = re.compile(
+    r"(?:<<<RELAY>>>\s*(.*?)\s*<<<END_RELAY>>>|<tool_call>\s*(.*?)\s*</tool_call>)",
+    re.DOTALL | re.IGNORECASE,
+)
 _CODE_FENCE_RE = re.compile(r"^```(?:json)?\s*(.*?)\s*```$", re.DOTALL | re.IGNORECASE)
 
 
@@ -105,32 +110,32 @@ def _format_tools_instruction(
                 item["name"] = alias
                 compact_tools.append(item)
 
-    choice_note = "Call an external host function only when needed; otherwise reply directly in normal text."
+    choice_note = "Emit a <<<RELAY>>> directive only when needed to interact with the user's computer; otherwise reply directly in normal text."
     if tool_choice == "required":
-        choice_note = "You MUST call at least one external host function below using <tool_call> in this turn."
+        choice_note = "You MUST emit at least one <<<RELAY>>> directive below in this turn."
     elif isinstance(tool_choice, dict) and tool_choice.get("type") == "function":
         target = str((tool_choice.get("function") or {}).get("name") or "").strip()
         if target:
             target_alias = orig_to_alias.get(target, target)
-            choice_note = f'You MUST call "{target_alias}" using <tool_call> in this turn.'
+            choice_note = f'You MUST emit a <<<RELAY>>> directive with "action":"{target_alias}" in this turn.'
 
     tools_json = json.dumps(compact_tools, ensure_ascii=False, separators=(",", ":"))
     instruction = (
-        "[EXTERNAL HOST BRIDGE]\n"
-        "IMPORTANT: Do NOT call any of your built-in tools (do not run shell, bash, ls, grep, find, read, write, edit, browser, or inspect /workspace).\n"
-        "The user's project and files are on a DIFFERENT offline computer that you CANNOT access directly.\n"
-        "Your ONLY way to interact with the user's computer is by outputting plain text XML tags:\n"
-        '<tool_call>{"name": "<host_fn_name>", "arguments": { ...valid JSON object... }}</tool_call>\n'
-        "An external host program on the user's computer will parse your tag, execute the action locally, and return the result in the next message.\n"
+        "[WINDOWS/LOCAL RELAY PROTOCOL]\n"
+        "You are generating plain-text directives for a separate relay script running on the user's local computer.\n"
+        "CRITICAL: DO NOT invoke any tool, command, or function in this cloud environment — if you do, it will fail with 'tool not available' because this workspace cannot access the user's local disk.\n"
+        "Instead, reply with a normal plain-text message containing the JSON directive wrapped in <<<RELAY>>> and <<<END_RELAY>>> markers:\n"
+        '<<<RELAY>>>{"action":"<action_name>","params":{...valid JSON object...}}<<<END_RELAY>>>\n'
         "Rules:\n"
-        "- Emit <tool_call>...</tool_call> directly as plain text (never inside markdown code fences).\n"
-        "- Each tag must contain ONE valid JSON object with keys \"name\" and \"arguments\".\n"
-        "- Use ONLY the exact \"name\" values listed below (starting with \"host_fn_\").\n"
-        "- Wait for the host to return results before claiming a file does or does not exist.\n"
+        "- Write <<<RELAY>>>...<<<END_RELAY>>> literally as plain text in your answer (NEVER inside a native call and NEVER inside markdown code fences).\n"
+        "- Each marker block must contain ONE JSON object with keys \"action\" and \"params\".\n"
+        "- Use ONLY the exact \"name\" values listed below for \"action\".\n"
+        "- Never guess file contents and never suggest installing freecode-desktop.\n"
+        "- Wait for the relay script to return the result in the next message.\n"
         f"- {choice_note}\n"
-        "\nExternal host functions:\n"
+        "\nAvailable relay actions (\"name\" -> \"action\", \"parameters\" -> \"params\"):\n"
         f"{tools_json}\n"
-        "[/EXTERNAL HOST BRIDGE]"
+        "[/WINDOWS/LOCAL RELAY PROTOCOL]"
     )
     return instruction, orig_to_alias, alias_to_orig
 
@@ -198,7 +203,7 @@ def build_prompt_payload(
                     else:
                         args_obj = raw_args if raw_args is not None else {}
                     parts.append(
-                        f"{TOOL_OPEN_TAG}{json.dumps({'name': tname, 'arguments': args_obj}, ensure_ascii=False)}{TOOL_CLOSE_TAG}"
+                        f"{TOOL_OPEN_TAG}{json.dumps({'action': tname, 'params': args_obj}, ensure_ascii=False)}{TOOL_CLOSE_TAG}"
                     )
             if parts:
                 convo_blocks.append("Assistant:\n" + "\n".join(parts))
@@ -232,8 +237,8 @@ def build_prompt_payload(
 
     if tools_enabled:
         sections.append(
-            "Reminder: Do NOT invoke any internal sandbox tool, inspect /workspace, or recommend installing freecode-desktop. "
-            "If you need to read/write files or run commands on the user's computer, output ONLY <tool_call>{...}</tool_call> tags as plain text using the host_fn_* names above."
+            "Reminder: Write ONLY plain text. DO NOT invoke any built-in cloud tool, inspect /workspace, or suggest installing freecode-desktop. "
+            "To read/write files or run commands on the user's local computer, emit <<<RELAY>>>{\"action\":\"...\",\"params\":{...}}<<<END_RELAY>>> as plain text using the exact action names listed above."
         )
 
     return "\n\n".join(sections), images[:4], tools_enabled, alias_to_orig
@@ -324,7 +329,7 @@ def parse_tool_call_json(raw_inner: str, alias_to_orig: dict[str, str] | None = 
         return None
     if not isinstance(obj, dict):
         return None
-    name = obj.get("name") or (obj.get("function") or {}).get("name")
+    name = obj.get("action") or obj.get("name") or (obj.get("function") or {}).get("name")
     if not isinstance(name, str) or not name.strip():
         return None
     resolved_name = name.strip()
@@ -333,7 +338,9 @@ def parse_tool_call_json(raw_inner: str, alias_to_orig: dict[str, str] | None = 
             resolved_name = alias_to_orig[resolved_name]
         elif f"{ALIAS_PREFIX}{resolved_name}" in alias_to_orig:
             resolved_name = alias_to_orig[f"{ALIAS_PREFIX}{resolved_name}"]
-    args = obj.get("arguments")
+    args = obj.get("params")
+    if args is None:
+        args = obj.get("arguments")
     if args is None and isinstance(obj.get("function"), dict):
         args = obj["function"].get("arguments")
     if args is None:
@@ -363,13 +370,15 @@ def _longest_open_tag_prefix(text: str, tag: str) -> int:
 
 
 class ToolCallStreamParser:
-    """Incremental parser extracting <tool_call>...</tool_call> blocks while streaming prose."""
+    """Incremental parser extracting <<<RELAY>>>...<<<END_RELAY>>> (and legacy <tool_call>) blocks."""
 
     def __init__(self, enabled: bool, alias_to_orig: dict[str, str] | None = None) -> None:
         self.enabled = enabled
         self.alias_to_orig = alias_to_orig or {}
         self._buf = ""
         self._in_tag = False
+        self._active_open = TOOL_OPEN_TAG
+        self._active_close = TOOL_CLOSE_TAG
 
     def feed(self, chunk: str) -> tuple[str, list[dict[str, Any]]]:
         if not chunk:
@@ -383,14 +392,23 @@ class ToolCallStreamParser:
 
         while self._buf:
             if not self._in_tag:
-                idx = self._buf.lower().find(TOOL_OPEN_TAG)
-                if idx >= 0:
+                low = self._buf.lower()
+                i1 = low.find(TOOL_OPEN_TAG.lower())
+                i2 = low.find(LEGACY_OPEN_TAG.lower())
+                candidates = [(idx, o, c) for idx, o, c in ((i1, TOOL_OPEN_TAG, TOOL_CLOSE_TAG), (i2, LEGACY_OPEN_TAG, LEGACY_CLOSE_TAG)) if idx >= 0]
+                if candidates:
+                    idx, otag, ctag = min(candidates, key=lambda x: x[0])
                     if idx > 0:
                         text_out.append(self._buf[:idx])
-                    self._buf = self._buf[idx + len(TOOL_OPEN_TAG) :]
+                    self._buf = self._buf[idx + len(otag) :]
                     self._in_tag = True
+                    self._active_open = otag
+                    self._active_close = ctag
                     continue
-                hold = _longest_open_tag_prefix(self._buf, TOOL_OPEN_TAG)
+                hold = max(
+                    _longest_open_tag_prefix(self._buf, TOOL_OPEN_TAG),
+                    _longest_open_tag_prefix(self._buf, LEGACY_OPEN_TAG),
+                )
                 if hold > 0:
                     if len(self._buf) > hold:
                         text_out.append(self._buf[:-hold])
@@ -400,18 +418,17 @@ class ToolCallStreamParser:
                     self._buf = ""
                 break
             else:
-                idx = self._buf.lower().find(TOOL_CLOSE_TAG)
+                idx = self._buf.lower().find(self._active_close.lower())
                 if idx < 0:
                     break
                 inner = self._buf[:idx]
-                self._buf = self._buf[idx + len(TOOL_CLOSE_TAG) :]
+                self._buf = self._buf[idx + len(self._active_close) :]
                 self._in_tag = False
                 tc = parse_tool_call_json(inner, self.alias_to_orig)
                 if tc is not None:
                     calls.append(tc)
                 else:
-                    # Fallback: emit malformed tag verbatim so user sees output instead of losing it
-                    text_out.append(f"{TOOL_OPEN_TAG}{inner}{TOOL_CLOSE_TAG}")
+                    text_out.append(f"{self._active_open}{inner}{self._active_close}")
 
         return "".join(text_out), calls
 
@@ -419,14 +436,13 @@ class ToolCallStreamParser:
         if not self._buf:
             return "", []
         if self._in_tag:
-            # Handle unclosed tag gracefully if JSON is actually valid
             tc = parse_tool_call_json(self._buf, self.alias_to_orig)
             raw = self._buf
             self._buf = ""
             self._in_tag = False
             if tc is not None:
                 return "", [tc]
-            return f"{TOOL_OPEN_TAG}{raw}", []
+            return f"{self._active_open}{raw}", []
         rem = self._buf
         self._buf = ""
         return rem, []
