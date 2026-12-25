@@ -1121,7 +1121,7 @@ function renderKeys(items, hasEnv) {
       <td class="mono">
         ${esc(dispKey)}
         <button class="sm" onclick="toggleRevealKey('${k.id}')">${shown?'隐藏':'显示'}</button>
-        <button class="sm" onclick="copyText('${esc(k.key)}')">复制</button>
+        <button class="sm" onclick="copyKey('${esc(k.id)}')">复制</button>
       </td>
       <td>${k.enabled ? '<span class="badge ok">启用</span>' : '<span class="badge err">禁用</span>'}</td>
       <td class="mono">${fmtConc(k.active_concurrency, k.max_concurrency)}</td>
@@ -1401,8 +1401,47 @@ async function updateAdminPass() {
     toast("管理员凭据已更新"); $("curPass").value = ""; $("newAdminPass").value = "";
   } catch (e) { toast(e.message, "err"); }
 }
+function copyKey(id) {
+  const k = cachedKeys.find(x => x.id === id);
+  if (!k) return toast("未找到该 Key", "err");
+  copyText(k.key);
+}
+function legacyCopy(txt) {
+  const prev = document.activeElement;
+  const ta = document.createElement("textarea");
+  ta.value = txt;
+  ta.setAttribute("readonly", "");
+  ta.style.cssText = "position:fixed;top:-9999px;left:-9999px;opacity:0;font-size:12pt;";
+  document.body.appendChild(ta);
+  let ok = false;
+  try {
+    ta.focus();
+    ta.select();
+    ta.setSelectionRange(0, ta.value.length);
+    ok = document.execCommand("copy");
+  } catch {
+    ok = false;
+  } finally {
+    document.body.removeChild(ta);
+    if (prev && typeof prev.focus === "function") {
+      try { prev.focus(); } catch {}
+    }
+  }
+  return ok;
+}
 function copyText(txt) {
-  navigator.clipboard?.writeText(txt).then(() => toast("已复制完整内容")).catch(() => toast("复制失败", "err"));
+  const s = String(txt ?? "");
+  if (navigator.clipboard && window.isSecureContext) {
+    navigator.clipboard.writeText(s)
+      .then(() => toast("已复制完整内容"))
+      .catch(() => {
+        if (legacyCopy(s)) toast("已复制完整内容");
+        else toast("复制失败，请点「显示」后手动复制", "err");
+      });
+    return;
+  }
+  if (legacyCopy(s)) toast("已复制完整内容");
+  else toast("复制失败，请点「显示」后手动复制", "err");
 }
 
 (async () => {
