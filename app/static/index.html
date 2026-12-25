@@ -297,12 +297,20 @@
   <section id="tab-keys" class="hidden">
     <div class="card">
       <div class="card-head"><h2>创建 API Key</h2></div>
-      <div class="grid-3">
-        <div class="field" style="margin-bottom:0">
+      <div style="display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap;">
+        <div class="field" style="margin-bottom:0;flex:2;min-width:180px;">
           <label>备注名称</label>
-          <input id="newKeyName" placeholder="例如：Magpie / Codex 直连" />
+          <input id="newKeyName" placeholder="例如：dsh 桌面端 / Magpie 网页端" />
         </div>
-        <div class="field" style="margin-bottom:0">
+        <div class="field" style="margin-bottom:0;flex:1;min-width:160px;">
+          <label>通道分类</label>
+          <select id="newKeyChannel">
+            <option value="both">双通道（优先 Desktop）</option>
+            <option value="desktop">仅桌面端（Desktop）</option>
+            <option value="web">仅网页端（Web Cookie）</option>
+          </select>
+        </div>
+        <div class="field" style="margin-bottom:0;flex:1;min-width:130px;">
           <label>并发上限（0 = 无限）</label>
           <input id="newKeyConc" type="number" min="0" value="0" />
         </div>
@@ -318,7 +326,7 @@
       <div class="table-wrap">
         <table>
           <thead>
-            <tr><th>名称</th><th>Key</th><th>状态</th><th>并发 (当前/上限)</th><th>请求数</th><th>Tokens (P/C/R)</th><th>操作</th></tr>
+            <tr><th>名称</th><th>Key</th><th>通道</th><th>状态</th><th>并发 (当前/上限)</th><th>请求数</th><th>Tokens (P/C/R)</th><th>操作</th></tr>
           </thead>
           <tbody id="keysBody"></tbody>
         </table>
@@ -567,6 +575,14 @@
     </div>
     <input type="hidden" id="ekId" />
     <div class="field"><label>备注名称</label><input id="ekName" /></div>
+    <div class="field">
+      <label>通道分类</label>
+      <select id="ekChannel">
+        <option value="both">双通道（优先 Desktop）</option>
+        <option value="desktop">仅桌面端（Desktop）</option>
+        <option value="web">仅网页端（Web Cookie）</option>
+      </select>
+    </div>
     <div class="field"><label>并发上限（0 = 无限）</label><input id="ekConc" type="number" min="0" /></div>
     <div class="field"><label style="display:flex;align-items:center;gap:6px;"><input id="ekEnabled" type="checkbox" /> 启用</label></div>
     <button class="primary" onclick="submitEditKey()">保存</button>
@@ -1264,6 +1280,12 @@ function renderKeys(items, hasEnv) {
   $("keysBody").innerHTML = items.length ? items.map(k => {
     const shown = revealedKeys.has(k.id);
     const dispKey = shown ? k.key : maskKey(k.key);
+    const ch = k.channel_mode || "both";
+    const chBadge = ch === "desktop"
+      ? '<span class="badge ok">Desktop</span>'
+      : ch === "web"
+      ? '<span class="badge" style="background:#1e293b;color:#cbd5e1;">Web</span>'
+      : '<span class="badge" style="background:#1e3a5f;color:#93c5fd;">双通道</span>';
     return `<tr>
       <td><b>${esc(k.name)}</b></td>
       <td class="mono">
@@ -1271,6 +1293,7 @@ function renderKeys(items, hasEnv) {
         <button class="sm" onclick="toggleRevealKey('${k.id}')">${shown?'隐藏':'显示'}</button>
         <button class="sm" onclick="copyKey('${esc(k.id)}')">复制</button>
       </td>
+      <td>${chBadge}</td>
       <td>${k.enabled ? '<span class="badge ok">启用</span>' : '<span class="badge err">禁用</span>'}</td>
       <td class="mono">${fmtConc(k.active_concurrency, k.max_concurrency)}</td>
       <td class="mono">${k.requests_count}</td>
@@ -1283,14 +1306,22 @@ function renderKeys(items, hasEnv) {
         </div>
       </td>
     </tr>`;
-  }).join("") : `<tr><td colspan="7" style="color:var(--muted);text-align:center;padding:18px;">暂无自定义 Key</td></tr>`;
+  }).join("") : `<tr><td colspan="8" style="color:var(--muted);text-align:center;padding:18px;">暂无自定义 Key</td></tr>`;
 }
 async function createKey() {
   try {
-    await api("/admin/keys", { method: "POST", body: JSON.stringify({ name: $("newKeyName").value.trim() || "Default Key", max_concurrency: Math.max(0, Number($("newKeyConc").value) || 0) }) });
+    await api("/admin/keys", {
+      method: "POST",
+      body: JSON.stringify({
+        name: $("newKeyName").value.trim() || "Default Key",
+        max_concurrency: Math.max(0, Number($("newKeyConc").value) || 0),
+        channel_mode: $("newKeyChannel").value || "both",
+      }),
+    });
     $("newKeyName").value = "";
     $("newKeyConc").value = "0";
-    toast("已创建（默认无限并发）");
+    $("newKeyChannel").value = "both";
+    toast("已创建");
     await loadKeys();
     showSnippet(currentSnippet);
   } catch (e) { toast(e.message, "err"); }
@@ -1300,6 +1331,7 @@ function openEditKey(id) {
   if (!k) return;
   $("ekId").value = k.id;
   $("ekName").value = k.name || "";
+  $("ekChannel").value = k.channel_mode || "both";
   $("ekConc").value = k.max_concurrency ?? 0;
   $("ekEnabled").checked = !!k.enabled;
   $("editKeyModal").classList.remove("hidden");
@@ -1311,6 +1343,7 @@ async function submitEditKey() {
       method: "PATCH",
       body: JSON.stringify({
         name: $("ekName").value.trim(),
+        channel_mode: $("ekChannel").value || "both",
         max_concurrency: Math.max(0, Number($("ekConc").value) || 0),
         enabled: $("ekEnabled").checked,
       }),

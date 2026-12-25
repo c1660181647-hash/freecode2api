@@ -158,7 +158,21 @@ async def execute_completion_events(
                     break
                 account = acc
             else:
-                req_auth_type = "web" if upstream_model.lower() == "muse-ember" else None
+                key_mode = store.get_key_channel_mode(api_key_id)
+                if key_mode == "desktop" and upstream_model.lower() == "muse-ember":
+                    last_err = FreecodeError(
+                        "model_not_supported_on_channel",
+                        "当前 API Key 限定仅使用 Desktop 通道，不支持 muse-ember（请将 Key 改为「仅 Web」或「双通道」，或改用 free / gemini-neon）",
+                        status=403,
+                        retryable=False,
+                    )
+                    break
+                if key_mode == "desktop":
+                    req_auth_type: str | None = "desktop"
+                elif key_mode == "web":
+                    req_auth_type = "web"
+                else:
+                    req_auth_type = "web" if upstream_model.lower() == "muse-ember" else None
                 candidates = pool.pick_candidates(exclude_ids=tried, auth_type=req_auth_type)
                 while not candidates and settings.queue_wait_seconds > 0 and time.monotonic() < queue_deadline:
                     if not pool.has_busy_eligible_account(exclude_ids=tried, auth_type=req_auth_type):
@@ -167,7 +181,14 @@ async def execute_completion_events(
                     candidates = pool.pick_candidates(exclude_ids=tried, auth_type=req_auth_type)
                 if not candidates:
                     if last_err is None:
-                        hint = "（muse-ember 仅支持 Web Cookie 账号）" if req_auth_type == "web" else ""
+                        if key_mode == "desktop":
+                            hint = "（当前 Key 仅限 Desktop 账号）"
+                        elif key_mode == "web":
+                            hint = "（当前 Key 仅限 Web Cookie 账号）"
+                        elif req_auth_type == "web":
+                            hint = "（muse-ember 仅支持 Web Cookie 账号）"
+                        else:
+                            hint = ""
                         last_err = FreecodeError(
                             "no_available_account",
                             f"当前没有可用的 Freecode 账号{hint}（未导入、已禁用、额度耗尽或冷却中）",

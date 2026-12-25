@@ -16,6 +16,16 @@ from fastapi import HTTPException
 from .config import settings
 
 
+VALID_CHANNEL_MODES = ("both", "desktop", "web")
+
+
+def normalize_channel_mode(value: str | None) -> str:
+    mode = (value or "both").strip().lower()
+    if mode not in VALID_CHANNEL_MODES:
+        raise ValueError(f"channel_mode 必须是 {' / '.join(VALID_CHANNEL_MODES)}")
+    return mode
+
+
 @dataclass
 class ApiKeyRecord:
     id: str
@@ -23,6 +33,7 @@ class ApiKeyRecord:
     key: str
     enabled: bool = True
     max_concurrency: int = 0
+    channel_mode: str = "both"  # "both" | "desktop" | "web"
     requests_count: int = 0
     prompt_tokens: int = 0
     completion_tokens: int = 0
@@ -176,12 +187,20 @@ class PlatformStore:
                 return rec
         return None
 
-    async def create_key(self, name: str, max_concurrency: int = 0) -> ApiKeyRecord:
+    def get_key_channel_mode(self, key_id: str | None) -> str:
+        if not key_id or key_id not in self._keys:
+            return "both"
+        mode = (self._keys[key_id].channel_mode or "both").lower()
+        return mode if mode in VALID_CHANNEL_MODES else "both"
+
+    async def create_key(self, name: str, max_concurrency: int = 0, channel_mode: str = "both") -> ApiKeyRecord:
+        mode = normalize_channel_mode(channel_mode)
         rec = ApiKeyRecord(
             id=f"key_{secrets.token_hex(6)}",
             name=name.strip() or "Default Key",
             key=f"sk-freecode-{secrets.token_urlsafe(24)}",
             max_concurrency=max(0, int(max_concurrency)),
+            channel_mode=mode,
         )
         self._keys[rec.id] = rec
         await self._save_keys()
@@ -193,6 +212,7 @@ class PlatformStore:
         enabled: bool | None = None,
         max_concurrency: int | None = None,
         name: str | None = None,
+        channel_mode: str | None = None,
     ) -> ApiKeyRecord | None:
         rec = self._keys.get(key_id)
         if not rec:
@@ -203,6 +223,8 @@ class PlatformStore:
             rec.max_concurrency = max(0, int(max_concurrency))
         if name is not None and name.strip():
             rec.name = name.strip()
+        if channel_mode is not None:
+            rec.channel_mode = normalize_channel_mode(channel_mode)
         await self._save_keys()
         return rec
 

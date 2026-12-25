@@ -85,12 +85,14 @@ class TestAccountRequest(BaseModel):
 class CreateKeyRequest(BaseModel):
     name: str = "Default Key"
     max_concurrency: int = 0
+    channel_mode: str = "both"
 
 
 class UpdateKeyRequest(BaseModel):
     name: str | None = None
     enabled: bool | None = None
     max_concurrency: int | None = None
+    channel_mode: str | None = None
 
 
 class PlaygroundChatRequest(BaseModel):
@@ -742,13 +744,25 @@ async def list_keys(_: str = Depends(require_admin_auth)) -> dict[str, Any]:
 
 @router.post("/keys")
 async def create_key(req: CreateKeyRequest, _: str = Depends(require_admin_auth)) -> dict[str, Any]:
-    rec = await store.create_key(req.name, req.max_concurrency)
+    try:
+        rec = await store.create_key(req.name, req.max_concurrency, req.channel_mode)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"item": rec.to_dict(0)}
 
 
 @router.patch("/keys/{key_id}")
 async def update_key(key_id: str, req: UpdateKeyRequest, _: str = Depends(require_admin_auth)) -> dict[str, Any]:
-    rec = await store.update_key(key_id, enabled=req.enabled, max_concurrency=req.max_concurrency, name=req.name)
+    try:
+        rec = await store.update_key(
+            key_id,
+            enabled=req.enabled,
+            max_concurrency=req.max_concurrency,
+            name=req.name,
+            channel_mode=req.channel_mode,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     if not rec:
         raise HTTPException(status_code=404, detail="Key not found")
     return {"item": rec.to_dict(store.get_key_active_concurrency(rec.id))}

@@ -990,6 +990,157 @@ class TestDesktopChannel(unittest.TestCase):
         # Cleanup desktop account so sibling tests aren't affected by desktop priority
         asyncio.run(pool.delete(desk.id))
 
+    def test_api_key_channel_mode_routing(self):
+        import time
+        from unittest.mock import patch
+        from app.desktop_auth import generate_dpop_keypair_pem, generate_synthetic_identity
+        from app.desktop_client import desktop_client
+        from app.freecode_client import StreamEvent, freecode_client
+        from app.store import store
+
+        pool._accounts.clear()
+        pool._locks.clear()
+        self.client.post("/admin/login", json={"username": "admin", "password": "testpass"})
+
+        # Validation rejects unknown channel_mode
+        bad_create = self.client.post("/admin/keys", json={"name": "bad", "channel_mode": "invalid"})
+        self.assertEqual(bad_create.status_code, 400)
+
+        # Create keys for both (default), desktop, and web
+        kb_res = self.client.post("/admin/keys", json={"name": "both-k"})
+        kd_res = self.client.post("/admin/keys", json={"name": "desk-k", "channel_mode": "desktop"})
+        kw_res = self.client.post("/admin/keys", json={"name": "web-k", "channel_mode": "web"})
+        self.assertEqual(kb_res.status_code, 200, kb_res.text)
+        self.assertEqual(kd_res.status_code, 200, kd_res.text)
+        self.assertEqual(kw_res.status_code, 200, kw_res.text)
+        kb = kb_res.json()["item"]
+        kd = kd_res.json()["item"]
+        kw = kw_res.json()["item"]
+        self.assertEqual(kb["channel_mode"], "both")
+        self.assertEqual(kd["channel_mode"], "desktop")
+        self.assertEqual(kw["channel_mode"], "web")
+
+        # Update channel_mode & reject invalid update
+        bad_patch = self.client.patch(f"/admin/keys/{kb['id']}", json={"channel_mode": "mobile"})
+        self.assertEqual(bad_patch.status_code, 400)
+        ok_patch = self.client.patch(f"/admin/keys/{kb['id']}", json={"channel_mode": "web"})
+        self.assertEqual(ok_patch.status_code, 200)
+        self.assertEqual(ok_patch.json()["item"]["channel_mode"], "web")
+        ok_patch2 = self.client.patch(f"/admin/keys/{kb['id']}", json={"channel_mode": "both"})
+        self.assertEqual(ok_patch2.status_code, 200)
+        self.assertEqual(ok_patch2.json()["item"]["channel_mode"], "both")
+
+        # Seed one Desktop and one Web account
+        pem = generate_dpop_keypair_pem()
+        inst_id, mid_b64 = generate_synthetic_identity()
+        desk = asyncio.run(
+            pool.add_or_update_desktop(
+                access_token="desk-ch-secret",
+                refresh_token="fc_rt_ch_secret",
+                token_expires_at=time.time() + 3600,
+                dpop_private_key_pem=pem,
+                installation_id=inst_id,
+                machine_identity_b64=mid_b64,
+                label="desk-ch",
+                email="desk-ch@example.com",
+                user_id="u_desk_ch",
+            )
+        )
+        web = asyncio.run(
+            pool.add_or_update(
+                cookies={"__Secure-freecode.session_token": "tok_web_ch"},
+                label="web-ch",
+                user_id="u_web_ch",
+            )
+        )
+
+        called: list[str] = []
+
+        async def fake_desk(account, **kwargs):
+            called.append(f"desktop:{account.id}")
+            yield {"type": "text", "text": "ok-desk"}
+            yield {"type": "done", "finish_reason": "stop"}
+
+        async def fake_web(account, **kwargs):
+            called.append(f"web:{account.id}")
+            yield StreamEvent(kind="text", text="ok-web")
+            yield StreamEvent(kind="done", finish_reason="stop")
+
+        try:
+            with patch.object(desktop_client, "stream_turn_events", side_effect=fake_desk), patch.object(
+                freecode_client, "stream_turn", side_effect=fake_web
+            ):
+                # desktop-only key on free -> desktop only
+                called.clear()
+                r1 = self.client.post(
+                    "/v1/chat/completions",
+                    headers={"Authorization": f"Bearer {kd['key']}"},
+                    json={"model": "free", "messages": [{"role": "user", "content": "hi"}]},
+                )
+                self.assertEqual(r1.status_code, 200, r1.text)
+                self.assertEqual(called, [f"desktop:{desk.id}"])
+
+                # desktop-only key on muse-ember -> 403
+                called.clear()
+                r2 = self.client.post(
+                    "/v1/chat/completions",
+                    headers={"Authorization": f"Bearer {kd['key']}"},
+                    json={"model": "muse-ember", "messages": [{"role": "user", "content": "hi"}]},
+                )
+                self.assertEqual(r2.status_code, 403, r2.text)
+                self.assertEqual(called, [])
+
+                # web-only key on free -> web only (chat + responses)
+                called.clear()
+                r3 = self.client.post(
+                    "/v1/chat/completions",
+                    headers={"Authorization": f"Bearer {kw['key']}"},
+                    json={"model": "free", "messages": [{"role": "user", "content": "hi"}]},
+                )
+                self.assertEqual(r3.status_code, 200, r3.text)
+                self.assertEqual(called, [f"web:{web.id}"])
+
+                called.clear()
+                r3b = self.client.post(
+                    "/v1/responses",
+                    headers={"Authorization": f"Bearer {kw['key']}"},
+                    json={"model": "free", "input": "hi"},
+                )
+                self.assertEqual(r3b.status_code, 200, r3b.text)
+                self.assertEqual(called, [f"web:{web.id}"])
+
+                # web-only key on native /v1/messages -> 403
+                r4 = self.client.post(
+                    "/v1/messages",
+                    headers={"x-api-key": kw["key"]},
+                    json={"model": "free", "max_tokens": 32, "messages": [{"role": "user", "content": "hi"}]},
+                )
+                self.assertEqual(r4.status_code, 403, r4.text)
+
+                # both key prefers desktop on free, routes muse-ember to web
+                called.clear()
+                r5 = self.client.post(
+                    "/v1/chat/completions",
+                    headers={"Authorization": f"Bearer {kb['key']}"},
+                    json={"model": "free", "messages": [{"role": "user", "content": "hi"}]},
+                )
+                self.assertEqual(r5.status_code, 200, r5.text)
+                self.assertEqual(called, [f"desktop:{desk.id}"])
+
+                called.clear()
+                r6 = self.client.post(
+                    "/v1/chat/completions",
+                    headers={"Authorization": f"Bearer {kb['key']}"},
+                    json={"model": "muse-ember", "messages": [{"role": "user", "content": "hi"}]},
+                )
+                self.assertEqual(r6.status_code, 200, r6.text)
+                self.assertEqual(called, [f"web:{web.id}"])
+        finally:
+            asyncio.run(pool.delete(desk.id))
+            asyncio.run(pool.delete(web.id))
+            for k_id in (kb["id"], kd["id"], kw["id"]):
+                asyncio.run(store.delete_key(k_id))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

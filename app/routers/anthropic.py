@@ -48,6 +48,13 @@ async def anthropic_messages(
     if not isinstance(body, dict) or not body.get("messages"):
         return _anthropic_error_response(400, "invalid_request_error", "messages cannot be empty")
 
+    if store.get_key_channel_mode(api_key_id) == "web":
+        return _anthropic_error_response(
+            403,
+            "permission_error",
+            "当前 API Key 限定仅使用 Web 通道，不支持原生 /v1/messages（请将 Key 改为「仅 Desktop」或「双通道」）。",
+        )
+
     requested_model = str(body.get("model") or "free")
     upstream_model = resolve_model_id(requested_model)
     body["model"] = upstream_model
