@@ -158,17 +158,19 @@ async def execute_completion_events(
                     break
                 account = acc
             else:
-                candidates = pool.pick_candidates(exclude_ids=tried)
+                req_auth_type = "web" if upstream_model.lower() == "muse-ember" else None
+                candidates = pool.pick_candidates(exclude_ids=tried, auth_type=req_auth_type)
                 while not candidates and settings.queue_wait_seconds > 0 and time.monotonic() < queue_deadline:
-                    if not pool.has_busy_eligible_account(exclude_ids=tried):
+                    if not pool.has_busy_eligible_account(exclude_ids=tried, auth_type=req_auth_type):
                         break
                     await asyncio.sleep(0.25)
-                    candidates = pool.pick_candidates(exclude_ids=tried)
+                    candidates = pool.pick_candidates(exclude_ids=tried, auth_type=req_auth_type)
                 if not candidates:
                     if last_err is None:
+                        hint = "（muse-ember 仅支持 Web Cookie 账号）" if req_auth_type == "web" else ""
                         last_err = FreecodeError(
                             "no_available_account",
-                            "当前没有可用的 Freecode 账号（未导入、已禁用、额度耗尽或冷却中）",
+                            f"当前没有可用的 Freecode 账号{hint}（未导入、已禁用、额度耗尽或冷却中）",
                             status=503,
                         )
                     break

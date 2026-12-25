@@ -355,10 +355,7 @@ class DesktopClient:
             raise _parse_anthropic_error(resp.status_code, resp.text)
         data = resp.json()
         if isinstance(data, dict) and data.get("models"):
-            freecode_client._cached_models = data["models"]
-            if data.get("defaultModel"):
-                freecode_client._default_model = str(data["defaultModel"])
-            freecode_client._models_fetched_at = time.time()
+            freecode_client.update_models_cache(data)
         return data if isinstance(data, dict) else {"models": []}
 
     async def sync_account(self, account: Account) -> dict[str, Any]:

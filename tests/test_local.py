@@ -936,6 +936,15 @@ class TestDesktopChannel(unittest.TestCase):
         self.assertNotIn("dpop_private_key_pem", pub)
         # Desktop account is preferred over web accounts
         self.assertEqual(pool.pick_candidates()[0].id, desk.id)
+        # muse-ember routes only to web accounts (desktop returns 403)
+        self.assertNotIn(desk.id, [a.id for a in pool.pick_candidates(auth_type="web")])
+        # update_models_cache updates get_cached_models and defaultModel
+        from app.freecode_client import freecode_client
+        old_cache = freecode_client._models_cache
+        freecode_client.update_models_cache({"models": [{"id": "free", "label": "DeepSeek"}, {"id": "gemini-neon", "label": "Gemini Helium"}], "defaultModel": "free"})
+        self.assertEqual([m["id"] for m in freecode_client.get_cached_models()], ["free", "gemini-neon"])
+        self.assertEqual(freecode_client.get_default_model_id(), "free")
+        freecode_client._models_cache = old_cache
 
         async def fake_stream(account, **kwargs):
             yield {"type": "text", "text": "hi from desktop "}

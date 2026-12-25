@@ -590,6 +590,11 @@ class FreecodeClient:
             return data
         return data if isinstance(data, dict) else {"models": []}
 
+    def update_models_cache(self, data: dict[str, Any]) -> None:
+        if isinstance(data, dict) and isinstance(data.get("models"), list) and data["models"]:
+            self._models_cache = data
+            self._models_cache_at = time.time()
+
     def get_cached_models(self) -> list[dict[str, Any]]:
         if self._models_cache and isinstance(self._models_cache.get("models"), list):
             return list(self._models_cache["models"])
