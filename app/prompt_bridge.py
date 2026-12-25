@@ -71,13 +71,14 @@ def _format_tools_instruction(
             alias = _make_tool_alias(orig_name, used_aliases)
             orig_to_alias[orig_name] = alias
             alias_to_orig[alias] = orig_name
-            compact_tools.append(
-                {
-                    "name": alias,
-                    "description": fn.get("description") or "",
-                    "parameters": fn.get("parameters") or {"type": "object", "properties": {}},
-                }
-            )
+            item_obj: dict[str, Any] = {
+                "name": alias,
+                "parameters": fn.get("parameters") or {"type": "object", "properties": {}},
+            }
+            desc = (fn.get("description") or "").strip()
+            if desc:
+                item_obj["description"] = desc
+            compact_tools.append(item_obj)
         elif "name" in t:
             orig_name = str(t.get("name") or "").strip()
             if not orig_name:
@@ -98,7 +99,7 @@ def _format_tools_instruction(
             target_alias = orig_to_alias.get(target, target)
             choice_note = f'You MUST call "{target_alias}" using <tool_call> in this turn.'
 
-    tools_json = json.dumps(compact_tools, ensure_ascii=False, indent=2)
+    tools_json = json.dumps(compact_tools, ensure_ascii=False, separators=(",", ":"))
     instruction = (
         "[EXTERNAL HOST BRIDGE]\n"
         "IMPORTANT: Do NOT call any of your built-in tools (do not run shell, bash, ls, grep, find, read, write, edit, browser, or inspect /workspace).\n"
@@ -221,6 +222,77 @@ def build_prompt_payload(
         )
 
     return "\n\n".join(sections), images[:4], tools_enabled, alias_to_orig
+
+
+def _pick_split_point(text: str, limit: int) -> int:
+    if len(text) <= limit:
+        return len(text)
+    floor = max(limit // 2, 1)
+    for sep in ("\n\n", "\n", " "):
+        idx = text.rfind(sep, floor, limit)
+        if idx > 0:
+            return idx + len(sep)
+    return limit
+
+
+def split_prompt_chunks(text: str, max_chars: int = 15500, max_chunks: int = 6) -> list[str]:
+    """Split a prompt exceeding Freecode's 16,000-char limit into ordered chunks.
+
+    Each returned chunk is guaranteed to be <= max_chars.
+    Raises ValueError if the text cannot fit within max_chunks chunks.
+    """
+    if len(text) <= max_chars:
+        return [text]
+    if max_chunks <= 1:
+        raise ValueError(f"prompt length {len(text)} exceeds max_chars {max_chars}")
+
+    # Reserve enough room for chunk framing headers/footers.
+    overhead = 180
+    body_limit = max(200, max_chars - overhead)
+    raw_parts: list[str] = []
+    pos = 0
+    total_len = len(text)
+    while pos < total_len:
+        end = _pick_split_point(text[pos : pos + body_limit], body_limit)
+        if end <= 0:
+            end = min(body_limit, total_len - pos)
+        raw_parts.append(text[pos : pos + end])
+        pos += end
+        if len(raw_parts) > max_chunks:
+            raise ValueError(
+                f"prompt length {total_len} exceeds limit (~{body_limit * max_chunks} chars across {max_chunks} chunks)"
+            )
+
+    n = len(raw_parts)
+    if n == 1:
+        return [text]
+    framed: list[str] = []
+    for i, part in enumerate(raw_parts, 1):
+        if i < n:
+            framed.append(
+                f"[Context Part {i}/{n} - store verbatim for the final part. "
+                f'Do NOT answer or call any tools yet. Reply ONLY "ACK".]\n'
+                f"{part}\n"
+                f"[End Context Part {i}/{n}]"
+            )
+        else:
+            framed.append(
+                f"[Final Part {i}/{n} - combine with Context Parts 1..{n-1} above "
+                f"and respond normally to the latest request.]\n"
+                f"{part}"
+            )
+    return framed
+
+
+def truncate_prompt(text: str, max_chars: int = 15500) -> str:
+    """Keep prompt head (system/tools) and tail (latest turn) within max_chars."""
+    if len(text) <= max_chars:
+        return text
+    marker = "\n\n...[middle context omitted to fit upstream 16,000-character limit]...\n\n"
+    avail = max(100, max_chars - len(marker))
+    head_len = int(avail * 0.55)
+    tail_len = avail - head_len
+    return f"{text[:head_len]}{marker}{text[-tail_len:]}"
 
 
 def parse_tool_call_json(raw_inner: str, alias_to_orig: dict[str, str] | None = None) -> dict[str, Any] | None:

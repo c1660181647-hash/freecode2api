@@ -544,5 +544,81 @@ class TestFastAPIEndpoints(unittest.TestCase):
         self.assertEqual(rt.text.strip(), "__Secure-freecode.session_token=tok_e1|||one|||http://127.0.0.1:7890|||0")
 
 
+class TestLongPromptAndErrors(unittest.TestCase):
+    def test_split_prompt_chunks_and_limits(self):
+        from app.prompt_bridge import split_prompt_chunks, truncate_prompt
+
+        short = "hello world"
+        self.assertEqual(split_prompt_chunks(short, max_chars=100, max_chunks=3), [short])
+
+        long_text = ("paragraph " * 120 + "\n\n") * 10
+        chunks = split_prompt_chunks(long_text, max_chars=5000, max_chunks=6)
+        self.assertGreater(len(chunks), 1)
+        for ch in chunks:
+            self.assertLessEqual(len(ch), 5000)
+        self.assertIn("Context Part 1/", chunks[0])
+        self.assertIn("Reply ONLY \"ACK\"", chunks[0])
+        self.assertIn("Final Part", chunks[-1])
+
+        with self.assertRaises(ValueError):
+            split_prompt_chunks("x" * 20000, max_chars=2000, max_chunks=3)
+
+        trunc = truncate_prompt("HEAD_" + ("m" * 5000) + "_TAIL", max_chars=1000)
+        self.assertLessEqual(len(trunc), 1000)
+        self.assertTrue(trunc.startswith("HEAD_"))
+        self.assertTrue(trunc.endswith("_TAIL"))
+
+    def test_compact_tools_json(self):
+        prompt, _, enabled, _ = build_prompt_payload(
+            [{"role": "user", "content": "hi"}],
+            tools=[{"type": "function", "function": {"name": "ping", "description": "", "parameters": {"type": "object", "properties": {"x": {"type": "string"}}}}}],
+        )
+        self.assertTrue(enabled)
+        self.assertNotIn("\n  ", prompt)
+        self.assertNotIn('"description":""', prompt)
+
+    def test_prompt_too_long_classification_and_no_plugin_retry(self):
+        from unittest.mock import AsyncMock, patch
+        from app.freecode_client import FreecodeClient, FreecodeError
+
+        err = classify_error("http_400", "Enter a request under 16,000 characters.", status=400)
+        self.assertEqual(err.code, "prompt_too_long")
+        self.assertEqual(err.status, 400)
+        self.assertFalse(err.retryable)
+
+        fc = FreecodeClient()
+        acc = asyncio.run(pool.add_or_update(cookies={"__Secure-freecode.session_token": "tok_np"}, label="np", user_id="u_np"))
+        calls = []
+
+        async def fake_req(*args, **kwargs):
+            calls.append(kwargs.get("json_data", {}).get("plugins"))
+            raise FreecodeError("http_400", "Invalid request body", status=400, retryable=False)
+
+        with patch.object(fc, "_request", side_effect=fake_req):
+            with self.assertRaises(FreecodeError) as ctx:
+                asyncio.run(fc.send_prompt(acc, project_id="p1", chat_id="c1", text="hi", funded_model="gpt-6.1-terra", view_id="v1"))
+        self.assertEqual(len(calls), 1)
+        self.assertIn("gpt-6.1-terra", str(ctx.exception))
+
+
+    def test_stream_turn_fast_fails_before_prepare_when_over_chunk_limit(self):
+        from unittest.mock import AsyncMock, patch
+        from app.freecode_client import FreecodeClient, FreecodeError
+
+        fc = FreecodeClient()
+        acc = asyncio.run(pool.add_or_update(cookies={"__Secure-freecode.session_token": "tok_ff"}, label="ff", user_id="u_ff"))
+
+        async def run():
+            with patch.object(fc, "_prepare_conversation", new_callable=AsyncMock) as prep:
+                with self.assertRaises(FreecodeError) as ctx:
+                    async for _ in fc.stream_turn(acc, text="a" * 120000, funded_model="free"):
+                        pass
+                self.assertEqual(ctx.exception.code, "prompt_too_long")
+                self.assertEqual(ctx.exception.status, 400)
+                prep.assert_not_awaited()
+
+        asyncio.run(run())
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

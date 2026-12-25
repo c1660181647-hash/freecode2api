@@ -197,6 +197,14 @@ def classify_error(
             recreate_project=True,
             raw=raw,
         )
+    if c == "prompt_too_long" or "16,000 characters" in msg.lower():
+        return FreecodeError(
+            "prompt_too_long",
+            f"单次请求超过上游 16,000 字符限制: {msg}",
+            status=400,
+            retryable=False,
+            raw=raw,
+        )
     if c in _TRANSIENT_CODES or (status is not None and (status == 408 or status >= 500)):
         return FreecodeError(
             c,
@@ -830,10 +838,21 @@ class FreecodeClient:
             _, data = await self._request(account, "POST", path, params=params, json_data=payload, timeout=45.0)
             return data if isinstance(data, dict) else {"operationId": operation_id}
         except FreecodeError as exc:
-            if mode == "empty" and exc.status in (400, 422):
+            err_blob = f"{exc.code} {exc.message}".lower()
+            if mode == "empty" and exc.status in (400, 422) and "plugin" in err_blob:
                 payload["plugins"] = DEFAULT_PLUGINS_JSON
                 _, data = await self._request(account, "POST", path, params=params, json_data=payload, timeout=45.0)
                 return data if isinstance(data, dict) else {"operationId": operation_id}
+            if exc.status in (400, 422) and "invalid request body" in err_blob:
+                valid = ", ".join(str(m.get("id") or "") for m in self.get_cached_models() if m.get("id"))
+                if valid:
+                    raise FreecodeError(
+                        exc.code,
+                        f'上游拒绝请求 (可能是不支持的模型 "{funded_model}"，当前可用模型: {valid}): {exc.message}',
+                        status=exc.status,
+                        retryable=False,
+                        raw=exc.raw,
+                    ) from exc
             raise
 
     async def cancel_turn(self, account: Account, project_id: str, chat_id: str | None) -> None:
@@ -899,6 +918,32 @@ class FreecodeClient:
     ) -> AsyncIterator[StreamEvent]:
         from websockets.asyncio.client import connect as ws_connect
         from websockets.exceptions import ConnectionClosed
+        from .prompt_bridge import split_prompt_chunks, truncate_prompt
+
+        # Pre-flight handle upstream's 16,000-character limit BEFORE opening chat/WS
+        max_chars = settings.max_prompt_chars
+        chunks: list[str]
+        if len(text) <= max_chars:
+            chunks = [text]
+        elif settings.long_prompt_mode == "truncate":
+            chunks = [truncate_prompt(text, max_chars=max_chars)]
+        elif settings.long_prompt_mode == "reject":
+            raise FreecodeError(
+                "prompt_too_long",
+                f"请求长度为 {len(text)} 字符，超过上游限制 ({max_chars} 字符)。请缩短上下文或将 LONG_PROMPT_MODE 设为 chunk / truncate。",
+                status=400,
+                retryable=False,
+            )
+        else:
+            try:
+                chunks = split_prompt_chunks(text, max_chars=max_chars, max_chunks=settings.max_prompt_chunks)
+            except ValueError as exc:
+                raise FreecodeError(
+                    "prompt_too_long",
+                    f"请求长度为 {len(text)} 字符，超过自动分片上限（{settings.max_prompt_chunks} 段，约 {(max_chars - 180) * settings.max_prompt_chunks} 字符）。请精简系统提示词或历史记录。",
+                    status=400,
+                    retryable=False,
+                ) from exc
 
         deadline = time.monotonic() + float(timeout_seconds or settings.generation_timeout_seconds)
         view_id = str(uuid.uuid4())
@@ -1026,134 +1071,168 @@ class FreecodeClient:
                         reducer.apply(frame)
 
                 pre_existing_ids = {str(m.get("id")) for m in reducer.messages if m.get("id")}
+                total_usage_agg = {
+                    "prompt_tokens": 0,
+                    "completion_tokens": 0,
+                    "reasoning_tokens": 0,
+                    "cached_tokens": 0,
+                    "input": 0,
+                    "output": 0,
+                    "reasoning": 0,
+                    "cache_read": 0,
+                    "cache_write": 0,
+                }
+                seen_any_usage = False
+                finish_reason = "stop"
 
-                # 2. Submit prompt over REST
-                try:
-                    ack = await self.send_prompt(
-                        account,
-                        project_id=project_id,
-                        chat_id=chat_id,
-                        text=text,
-                        funded_model=funded_model,
-                        view_id=view_id,
-                        files=files,
-                        plugins_mode=plugins_mode,
-                    )
-                except FreecodeError as exc:
-                    if exc.recreate_project:
-                        # Project disappeared externally; recreate once
-                        account.warm_project_id = None
-                        account.warm_chat_id = None
-                        await pool.save()
-                    raise
+                for chunk_idx, chunk_text in enumerate(chunks):
+                    is_final = chunk_idx == len(chunks) - 1
+                    submitted_prompt_id = None
+                    turn_started = False
+                    completed = False
+                    if not is_final:
+                        # Isolate ACK messages from the next chunk and final output
+                        pre_existing_ids = {str(m.get("id")) for m in reducer.messages if m.get("id")}
 
-                operation_id = str(ack.get("operationId") or "") or None
-                sp = ack.get("submittedPrompt")
-                if isinstance(sp, dict) and sp.get("id"):
-                    submitted_prompt_id = str(sp["id"])
-                if reducer.status.get("busy"):
-                    turn_started = True
-
-                # 3. Consume streaming frames until our turn finishes
-                while time.monotonic() < deadline:
-                    remaining = max(0.5, deadline - time.monotonic())
+                    # 2. Submit prompt chunk over REST
                     try:
-                        raw = await asyncio.wait_for(ws.recv(), timeout=min(remaining, 15.0))
-                    except asyncio.TimeoutError:
-                        # Check snapshot if idle too long
-                        if turn_started and not reducer.status.get("busy"):
-                            break
-                        snap = await self.get_snapshot(account, project_id, chat_id)
-                        if snap:
-                            if snap.get("messages"):
-                                reducer.apply({"type": "messages", "messages": snap["messages"]})
-                            reducer.apply({"type": "status", "status": snap})
-                            for ev in _flush_new_content():
-                                yield ev
-                            if (emitted_text or emitted_reason or turn_started) and not snap.get("busy"):
-                                break
-                        continue
-                    except ConnectionClosed:
-                        # Fallback to REST snapshot poll
-                        break
+                        ack = await self.send_prompt(
+                            account,
+                            project_id=project_id,
+                            chat_id=chat_id,
+                            text=chunk_text,
+                            funded_model=funded_model,
+                            view_id=view_id,
+                            files=files if is_final else None,
+                            plugins_mode=plugins_mode,
+                        )
+                    except FreecodeError as exc:
+                        if exc.recreate_project:
+                            account.warm_project_id = None
+                            account.warm_chat_id = None
+                            await pool.save()
+                        raise
 
-                    for frame in _parse_ws_payload(raw, ws_buf):
-                        reducer.apply(frame)
+                    operation_id = str(ack.get("operationId") or "") or None
+                    sp = ack.get("submittedPrompt")
+                    if isinstance(sp, dict) and sp.get("id"):
+                        submitted_prompt_id = str(sp["id"])
+                    if reducer.status.get("busy"):
+                        turn_started = True
 
-                        st = reducer.status
-                        fb = st.get("modelFallback")
-                        if isinstance(fb, dict) and fb.get("requested") and not reported_fallback:
-                            reported_fallback = str(fb["requested"])
-                            yield StreamEvent(
-                                kind="fallback",
-                                fallback_from=reported_fallback,
-                            )
-
-                        if st.get("busy"):
-                            turn_started = True
-
-                        # Emit any new reasoning/text deltas
-                        for ev in _flush_new_content():
-                            yield ev
-
-                        # Detect turn completion:
-                        # either status transitioned busy -> idle after we saw activity/output,
-                        # or an explicit `idle` message arrived after our prompt.
-                        has_new_output = bool(emitted_text or emitted_reason)
-                        idle_msgs = [
-                            m for m in reducer.messages
-                            if str(m.get("id") or "") not in pre_existing_ids
-                            and m.get("type") == "idle"
-                            and m.get("outcome")
-                        ]
-                        for im in idle_msgs:
-                            err = im.get("error")
-                            if isinstance(err, dict) and (err.get("code") or err.get("message")):
-                                raise classify_error(
-                                    err.get("code"),
-                                    err.get("message"),
-                                    status=err.get("status"),
-                                    resets_at_raw=err.get("resetsAt"),
-                                    raw=err,
-                                )
-                        idle_msg_done = bool(idle_msgs)
-                        if idle_msg_done or ((turn_started or has_new_output) and not st.get("busy") and frame.get("type") == "status"):
-                            # Double check error on taskTurn
-                            tt = st.get("taskTurn")
-                            if isinstance(tt, dict) and tt.get("outcome") in ("failed", "error"):
-                                raise classify_error("TURN_FAILED", f"上游回合失败: {tt}")
-                            completed = True
-                            break
-                    if completed:
-                        break
-
-                # Final poll if WS closed before completion
-                if not completed and time.monotonic() < deadline:
-                    while time.monotonic() < deadline:
-                        snap = await self.get_snapshot(account, project_id, chat_id)
-                        if snap:
-                            if snap.get("messages"):
-                                reducer.apply({"type": "messages", "messages": snap["messages"]})
-                            reducer.apply({"type": "status", "status": snap})
-                            for ev in _flush_new_content():
-                                yield ev
-                            if not snap.get("busy") and (emitted_text or emitted_reason or turn_started):
+                    # 3. Consume streaming frames until this turn finishes
+                    chunk_deadline = deadline if is_final else min(deadline, time.monotonic() + 45.0)
+                    while time.monotonic() < chunk_deadline:
+                        remaining = max(0.5, chunk_deadline - time.monotonic())
+                        try:
+                            raw = await asyncio.wait_for(ws.recv(), timeout=min(remaining, 15.0))
+                        except asyncio.TimeoutError:
+                            if turn_started and not reducer.status.get("busy"):
                                 completed = True
                                 break
-                        await asyncio.sleep(1.5)
+                            snap = await self.get_snapshot(account, project_id, chat_id)
+                            if snap:
+                                if snap.get("messages"):
+                                    reducer.apply({"type": "messages", "messages": snap["messages"]})
+                                reducer.apply({"type": "status", "status": snap})
+                                for ev in _flush_new_content():
+                                    if is_final:
+                                        yield ev
+                                if (emitted_text or emitted_reason or turn_started) and not snap.get("busy"):
+                                    completed = True
+                                    break
+                            continue
+                        except ConnectionClosed:
+                            break
 
-                if not completed and not emitted_text:
-                    raise FreecodeError(
-                        "TURN_TIMEOUT",
-                        "等待上游回复超时",
-                        status=504,
-                        retryable=True,
-                        cooldown_seconds=15.0,
-                    )
+                        for frame in _parse_ws_payload(raw, ws_buf):
+                            reducer.apply(frame)
 
-                usage_agg, finish_reason = _collect_usage_and_finish()
-                if usage_agg:
-                    yield StreamEvent(kind="usage", usage=usage_agg)
+                            st = reducer.status
+                            fb = st.get("modelFallback")
+                            if is_final and isinstance(fb, dict) and fb.get("requested") and not reported_fallback:
+                                reported_fallback = str(fb["requested"])
+                                yield StreamEvent(
+                                    kind="fallback",
+                                    fallback_from=reported_fallback,
+                                )
+
+                            if st.get("busy"):
+                                turn_started = True
+
+                            for ev in _flush_new_content():
+                                if is_final:
+                                    yield ev
+
+                            has_new_output = any(
+                                str(m.get("id") or "") not in pre_existing_ids and m.get("type") == "assistant"
+                                for m in reducer.messages
+                            )
+                            idle_msgs = [
+                                m for m in reducer.messages
+                                if str(m.get("id") or "") not in pre_existing_ids
+                                and m.get("type") == "idle"
+                                and m.get("outcome")
+                            ]
+                            for im in idle_msgs:
+                                err = im.get("error")
+                                if isinstance(err, dict) and (err.get("code") or err.get("message")):
+                                    raise classify_error(
+                                        err.get("code"),
+                                        err.get("message"),
+                                        status=err.get("status"),
+                                        resets_at_raw=err.get("resetsAt"),
+                                        raw=err,
+                                    )
+                            idle_msg_done = bool(idle_msgs)
+                            if idle_msg_done or ((turn_started or has_new_output) and not st.get("busy") and frame.get("type") == "status"):
+                                tt = st.get("taskTurn")
+                                if isinstance(tt, dict) and tt.get("outcome") in ("failed", "error"):
+                                    raise classify_error("TURN_FAILED", f"上游回合失败: {tt}")
+                                completed = True
+                                break
+                        if completed:
+                            break
+
+                    # Final poll if WS closed before completion
+                    if not completed and time.monotonic() < chunk_deadline:
+                        while time.monotonic() < chunk_deadline:
+                            snap = await self.get_snapshot(account, project_id, chat_id)
+                            if snap:
+                                if snap.get("messages"):
+                                    reducer.apply({"type": "messages", "messages": snap["messages"]})
+                                reducer.apply({"type": "status", "status": snap})
+                                for ev in _flush_new_content():
+                                    if is_final:
+                                        yield ev
+                                if not snap.get("busy") and (emitted_text or emitted_reason or turn_started):
+                                    completed = True
+                                    break
+                            await asyncio.sleep(1.5)
+
+                    if not completed and (not is_final or not emitted_text):
+                        raise FreecodeError(
+                            "TURN_TIMEOUT",
+                            "等待上游回复超时" if is_final else f"上下文分片 {chunk_idx + 1}/{len(chunks)} 等待确认超时",
+                            status=504,
+                            retryable=True,
+                            cooldown_seconds=15.0,
+                        )
+
+                    part_usage, finish_reason = _collect_usage_and_finish()
+                    if part_usage:
+                        seen_any_usage = True
+                        for k in total_usage_agg:
+                            total_usage_agg[k] += part_usage.get(k, 0)
+
+                    # Record ACK IDs before next chunk so they are never emitted
+                    if not is_final:
+                        pre_existing_ids.update(str(m.get("id")) for m in reducer.messages if m.get("id"))
+                        emitted_text.clear()
+                        emitted_reason.clear()
+
+                if seen_any_usage:
+                    yield StreamEvent(kind="usage", usage=total_usage_agg)
                 yield StreamEvent(kind="done", finish_reason=finish_reason)
         except asyncio.CancelledError:
             if not completed and operation_id is not None:

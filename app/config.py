@@ -61,6 +61,9 @@ class Settings:
     default_proxy: str
     session_warn_hours: int
     auto_clean_storage_percent: int
+    max_prompt_chars: int
+    long_prompt_mode: str
+    max_prompt_chunks: int
     user_agent: str = (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
         "AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -89,6 +92,9 @@ class Settings:
         plugins_mode = os.getenv("PLUGINS_MODE", "empty").strip().lower()
         if plugins_mode not in ("empty", "default"):
             plugins_mode = "empty"
+        long_prompt_mode = os.getenv("LONG_PROMPT_MODE", "chunk").strip().lower()
+        if long_prompt_mode not in ("chunk", "truncate", "reject"):
+            long_prompt_mode = "chunk"
         return cls(
             admin_username=admin_username,
             admin_password=admin_password,
@@ -109,6 +115,9 @@ class Settings:
             default_proxy=os.getenv("DEFAULT_PROXY", "").strip(),
             session_warn_hours=max(1, int(os.getenv("SESSION_WARN_HOURS", "72"))),
             auto_clean_storage_percent=max(0, min(100, int(os.getenv("AUTO_CLEAN_STORAGE_PERCENT", "90")))),
+            max_prompt_chars=max(1000, min(15900, int(os.getenv("MAX_PROMPT_CHARS", "15500")))),
+            long_prompt_mode=long_prompt_mode,
+            max_prompt_chunks=max(1, min(12, int(os.getenv("MAX_PROMPT_CHUNKS", "6")))),
         )
 
 
