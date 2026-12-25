@@ -1,0 +1,1414 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>freecode2api 管理面板</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23131822'/%3E%3Cpath d='M9 11h14M9 16h9M9 21h12' stroke='%234f8cff' stroke-width='2.6' stroke-linecap='round'/%3E%3Ccircle cx='22.5' cy='16' r='2.2' fill='%232ecc71'/%3E%3C/svg%3E" />
+<style>
+  :root {
+    --bg: #0b0e14;
+    --panel: #131822;
+    --panel-2: #1a2130;
+    --panel-3: #20293b;
+    --border: #273247;
+    --text: #e8eef7;
+    --muted: #8b9bb4;
+    --accent: #4f8cff;
+    --accent-h: #6ea2ff;
+    --ok: #2ecc71;
+    --warn: #f5a623;
+    --err: #ff5c6c;
+    --radius: 11px;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    font-size: 13.5px;
+    line-height: 1.5;
+  }
+  code { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12px; background: rgba(255,255,255,0.06); padding: 1px 5px; border-radius: 4px; }
+  .hidden { display: none !important; }
+  .login-wrap { min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 24px; }
+  .login-card {
+    width: 100%; max-width: 380px; background: var(--panel); border: 1px solid var(--border);
+    border-radius: 14px; padding: 28px; box-shadow: 0 20px 55px rgba(0,0,0,0.48);
+  }
+  .login-card h1 { margin: 0 0 6px; font-size: 20px; }
+  .login-card p { margin: 0 0 20px; color: var(--muted); font-size: 13px; }
+  .app { max-width: 1380px; margin: 0 auto; padding: 20px 24px 64px; }
+  header {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 14px; margin-bottom: 16px; flex-wrap: wrap;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; }
+  .brand h1 { margin: 0; font-size: 19px; letter-spacing: -0.2px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 8px rgba(46,204,113,0.7); }
+  .badge {
+    display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px;
+    font-size: 11px; font-weight: 600; background: rgba(79,140,255,0.14);
+    color: var(--accent-h); border: 1px solid rgba(79,140,255,0.28); white-space: nowrap;
+  }
+  .badge.ok { background: rgba(46,204,113,0.14); color: var(--ok); border-color: rgba(46,204,113,0.3); }
+  .badge.warn { background: rgba(245,166,35,0.14); color: var(--warn); border-color: rgba(245,166,35,0.3); }
+  .badge.err { background: rgba(255,92,108,0.14); color: var(--err); border-color: rgba(255,92,108,0.3); }
+  .badge.muted { background: rgba(139,155,180,0.12); color: var(--muted); border-color: rgba(139,155,180,0.22); }
+  .tabs {
+    display: flex; gap: 4px; border-bottom: 1px solid var(--border);
+    margin-bottom: 16px; overflow-x: auto;
+  }
+  .tab {
+    background: transparent; color: var(--muted); border: none; border-bottom: 2px solid transparent;
+    padding: 10px 15px; cursor: pointer; font-size: 13.5px; font-weight: 500; border-radius: 0; white-space: nowrap;
+  }
+  .tab:hover { color: var(--text); }
+  .tab.active { color: var(--accent-h); border-bottom-color: var(--accent); }
+  .stats {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+    gap: 11px; margin-bottom: 16px;
+  }
+  .stat {
+    background: var(--panel); border: 1px solid var(--border);
+    border-radius: var(--radius); padding: 13px 15px;
+  }
+  .stat .label { color: var(--muted); font-size: 11.5px; }
+  .stat .val { font-size: 21px; font-weight: 700; margin-top: 3px; }
+  .stat .sub { font-size: 11.5px; color: var(--muted); margin-top: 2px; }
+  .card {
+    background: var(--panel); border: 1px solid var(--border);
+    border-radius: var(--radius); padding: 16px; margin-bottom: 14px;
+  }
+  .card-head {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 12px; margin-bottom: 12px; flex-wrap: wrap;
+  }
+  .card-head h2 { margin: 0; font-size: 15px; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .field { display: flex; flex-direction: column; gap: 5px; margin-bottom: 12px; }
+  .field label { font-size: 12px; color: var(--muted); }
+  .hint { font-size: 11.5px; color: var(--muted); }
+  input, select, textarea {
+    background: var(--panel-2); border: 1px solid var(--border); color: var(--text);
+    border-radius: 8px; padding: 7px 10px; font-size: 13px; font-family: inherit; outline: none;
+  }
+  input:focus, select:focus, textarea:focus { border-color: var(--accent); }
+  input[type="checkbox"] { width: 15px; height: 15px; accent-color: var(--accent); padding: 0; }
+  textarea { resize: vertical; min-height: 76px; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12px; }
+  button {
+    background: var(--panel-2); color: var(--text); border: 1px solid var(--border);
+    border-radius: 8px; padding: 7px 12px; cursor: pointer; font-size: 12.5px; font-weight: 500;
+    transition: background 0.12s, border-color 0.12s;
+  }
+  button:hover:not(:disabled) { background: var(--panel-3); border-color: #3a4a66; }
+  button:disabled { opacity: 0.55; cursor: not-allowed; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.primary:hover:not(:disabled) { background: var(--accent-h); }
+  button.danger { color: var(--err); border-color: rgba(255,92,108,0.35); }
+  button.danger:hover:not(:disabled) { background: rgba(255,92,108,0.12); }
+  button.warn { color: var(--warn); border-color: rgba(245,166,35,0.35); }
+  button.sm { padding: 4px 8px; font-size: 12px; border-radius: 7px; }
+  button.ghost { background: transparent; border-color: transparent; color: var(--muted); }
+  button.ghost.active { color: var(--accent-h); background: rgba(79,140,255,0.12); border-color: rgba(79,140,255,0.28); }
+  table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  th, td { text-align: left; padding: 10px 8px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+  th { color: var(--muted); font-weight: 600; white-space: nowrap; font-size: 12px; }
+  tr.clickable:hover { background: rgba(255,255,255,0.025); cursor: pointer; }
+  .table-wrap { overflow-x: auto; }
+  .mono { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12px; }
+  .bar { width: 98px; height: 6px; background: #232d40; border-radius: 99px; overflow: hidden; margin-top: 4px; }
+  .bar > span { display: block; height: 100%; background: var(--ok); }
+  .bar > span.warn { background: var(--warn); }
+  .bar > span.err { background: var(--err); }
+  .batch-bar {
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    padding: 9px 12px; margin-bottom: 12px; border-radius: 8px;
+    background: rgba(79,140,255,0.09); border: 1px solid rgba(79,140,255,0.28);
+  }
+  .notice {
+    padding: 9px 12px; border-radius: 8px;
+    background: rgba(245,166,35,0.08); border: 1px solid rgba(245,166,35,0.25);
+    color: #ffd588; font-size: 12px; margin-bottom: 14px;
+  }
+  .toast {
+    position: fixed; right: 20px; bottom: 20px; background: var(--panel-2); border: 1px solid var(--border);
+    padding: 10px 14px; border-radius: 10px; font-size: 13px; box-shadow: 0 10px 30px rgba(0,0,0,0.45);
+    z-index: 1200; max-width: 440px;
+  }
+  .toast.ok { border-color: rgba(46,204,113,0.55); }
+  .toast.err { border-color: rgba(255,92,108,0.55); }
+  pre.out {
+    background: #090c11; border: 1px solid var(--border); border-radius: 8px; padding: 12px;
+    white-space: pre-wrap; word-break: break-word; font-size: 12px; margin: 8px 0 0; max-height: 360px; overflow: auto;
+  }
+  .modal-bg {
+    position: fixed; inset: 0; background: rgba(0,0,0,0.62); backdrop-filter: blur(2px);
+    display: flex; align-items: center; justify-content: center; padding: 20px; z-index: 1000;
+  }
+  .modal {
+    width: 100%; max-width: 560px; background: var(--panel); border: 1px solid var(--border);
+    border-radius: 12px; padding: 20px; max-height: 90vh; overflow-y: auto;
+  }
+  .divider { border-top: 1px solid var(--border); margin: 14px 0; }
+  .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .grid-3 { display: grid; grid-template-columns: 1.5fr 1fr auto; gap: 10px; align-items: end; }
+  .chat-shell { display: flex; flex-direction: column; height: 64vh; min-height: 440px; }
+  .chat-toolbar {
+    display: flex; gap: 8px; align-items: center; flex-wrap: wrap;
+    padding-bottom: 12px; border-bottom: 1px solid var(--border);
+  }
+  .chat-list { flex: 1; overflow-y: auto; padding: 14px 4px; display: flex; flex-direction: column; gap: 12px; }
+  .chat-empty { margin: auto; text-align: center; color: var(--muted); font-size: 13px; line-height: 1.75; }
+  .msg { display: flex; flex-direction: column; max-width: 82%; }
+  .msg.user { align-self: flex-end; align-items: flex-end; }
+  .msg.assistant { align-self: flex-start; align-items: flex-start; }
+  .bubble { padding: 10px 14px; border-radius: 12px; white-space: pre-wrap; word-break: break-word; font-size: 13.5px; line-height: 1.55; }
+  .msg.user .bubble { background: var(--accent); color: #fff; border-bottom-right-radius: 4px; }
+  .msg.assistant .bubble { background: var(--panel-2); border: 1px solid var(--border); border-bottom-left-radius: 4px; }
+  .msg.assistant .bubble.err { border-color: rgba(255,92,108,0.5); color: #ff99a4; }
+  .msg-meta { font-size: 11px; color: var(--muted); margin-top: 4px; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
+  .msg details { margin-bottom: 6px; background: #0f141d; border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; font-size: 12px; max-width: 100%; }
+  .msg details summary { cursor: pointer; color: var(--muted); }
+  .msg details pre { margin: 6px 0 0; white-space: pre-wrap; word-break: break-word; color: #b9c7dc; font-size: 11.5px; }
+  .tc-card { margin-top: 6px; background: #0d131d; border: 1px solid rgba(79,140,255,0.35); border-radius: 8px; padding: 8px 10px; font-size: 12px; width: 100%; }
+  .tc-card .tc-head { color: var(--accent-h); font-weight: 600; margin-bottom: 4px; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
+  .tc-card pre { margin: 0; white-space: pre-wrap; word-break: break-word; font-size: 11.5px; }
+  .chat-composer { border-top: 1px solid var(--border); padding-top: 12px; display: flex; gap: 8px; align-items: flex-end; }
+  .chat-composer textarea { flex: 1; min-height: 46px; max-height: 160px; font-family: inherit; font-size: 13.5px; }
+  .adv-drawer { background: #0f141d; border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; margin: 10px 0 0; }
+  .kv { display: grid; grid-template-columns: 160px 1fr; gap: 6px 10px; font-size: 12.5px; }
+  .kv div:nth-child(odd) { color: var(--muted); }
+  @media (max-width: 760px) {
+    .grid-2, .grid-3 { grid-template-columns: 1fr; }
+    .msg { max-width: 94%; }
+    .kv { grid-template-columns: 110px 1fr; }
+  }
+</style>
+</head>
+<body>
+
+<div id="loginView" class="login-wrap">
+  <div class="login-card">
+    <h1>freecode2api</h1>
+    <p>登录管理面板（默认用户名/密码见 .env）</p>
+    <div class="field"><label>用户名</label><input id="loginUser" value="admin" /></div>
+    <div class="field"><label>密码</label><input id="loginPass" type="password" placeholder="输入密码" onkeydown="if(event.key==='Enter')doLogin()" /></div>
+    <button class="primary" style="width:100%" onclick="doLogin()">登录</button>
+    <div id="loginErr" style="color:var(--err);font-size:12px;margin-top:10px;"></div>
+  </div>
+</div>
+
+<div id="appView" class="app hidden">
+  <header>
+    <div class="brand">
+      <span class="dot" title="服务运行中"></span>
+      <h1>freecode2api</h1>
+      <span class="badge">Chat + Responses + Tools</span>
+    </div>
+    <div class="row">
+      <label class="hint" style="display:flex;align-items:center;gap:5px;cursor:pointer;">
+        <input id="autoRefresh" type="checkbox" onchange="toggleAutoRefresh()" /> 自动刷新 (30s)
+      </label>
+      <a href="/admin/extension.zip" title="下载 Chrome/Edge 一键获取 Cookie 扩展 (.zip)" style="text-decoration:none;"><button>⬇ Cookie 插件</button></a>
+      <button onclick="refreshAll()">刷新状态</button>
+      <button onclick="refreshModels()">同步模型</button>
+      <button onclick="doLogout()">退出</button>
+    </div>
+  </header>
+
+  <div class="notice">
+    隐私提醒：<code>freecode.sh</code> 条款包含 standing content license，可能将提示词与上下文用于训练/广告匹配，请仅用于公开或测试任务。
+  </div>
+
+  <div class="stats" id="statsGrid"></div>
+
+  <div class="tabs">
+    <button class="tab active" data-tab="accounts" onclick="switchTab('accounts')">账号池</button>
+    <button class="tab" data-tab="keys" onclick="switchTab('keys')">API Keys</button>
+    <button class="tab" data-tab="playground" onclick="switchTab('playground')">在线对话</button>
+    <button class="tab" data-tab="logs" onclick="switchTab('logs')">调用日志</button>
+    <button class="tab" data-tab="settings" onclick="switchTab('settings')">接入 / 设置</button>
+  </div>
+
+  <!-- ACCOUNTS -->
+  <section id="tab-accounts">
+    <div class="card">
+      <div class="card-head">
+        <div class="row">
+          <h2>账号列表</h2>
+          <input id="accSearch" placeholder="搜索邮箱 / 备注 / 代理" oninput="renderAccounts()" style="width:200px" />
+          <select id="accFilter" onchange="renderAccounts()">
+            <option value="all">全部状态</option>
+            <option value="ready">可用</option>
+            <option value="cooling">冷却中</option>
+            <option value="disabled">已禁用</option>
+            <option value="expiring">即将过期</option>
+          </select>
+        </div>
+        <div class="row">
+          <button class="primary" onclick="openImportModal(false)">+ 导入 Cookie</button>
+          <button onclick="openImportModal(true)">批量导入</button>
+          <button onclick="openExportModal(false)">导出账号</button>
+          <button onclick="refreshAllAccounts()">全部保活刷新</button>
+        </div>
+      </div>
+
+      <div id="batchBar" class="batch-bar hidden">
+        <span id="batchCount" class="badge">已选 0 个</span>
+        <button class="sm" onclick="batchRefresh()">选中保活</button>
+        <button class="sm" onclick="batchUpdate({enabled:true})">批量启用</button>
+        <button class="sm" onclick="batchUpdate({enabled:false})">批量禁用</button>
+        <button class="sm" onclick="openBatchModal('conc')">批量改并发</button>
+        <button class="sm" onclick="openBatchModal('proxy')">批量改代理</button>
+        <button class="sm" onclick="batchUpdate({clear_cooldown:true})">清除冷却</button>
+        <button class="sm" onclick="openExportModal(true)">选中导出</button>
+        <button class="sm danger" onclick="batchDelete()">批量删除</button>
+        <button class="sm ghost" style="margin-left:auto" onclick="selectedIds.clear();renderAccounts()">取消选择</button>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th style="width:30px"><input id="selAllAcc" type="checkbox" onchange="toggleSelectAll(this.checked)" /></th>
+              <th>账号</th>
+              <th>状态 / 并发</th>
+              <th>会话剩余</th>
+              <th>今日额度</th>
+              <th>云项目 / 存储</th>
+              <th>代理</th>
+              <th>最近错误</th>
+              <th>操作</th>
+            </tr>
+          </thead>
+          <tbody id="accountsBody"></tbody>
+        </table>
+      </div>
+      <div class="hint" style="margin-top:10px;">
+        提示：并发设为 <code>0</code> 表示不限（∞）；系统会为每个账号自动创建并长期复用 1 个 <code>scratch</code> 项目，<b>平时无需任何手动重置</b>（仅在网页端删了项目或异常卡住时，点「编辑」弹窗里的「重置项目」即可）。
+      </div>
+    </div>
+  </section>
+
+  <!-- API KEYS -->
+  <section id="tab-keys" class="hidden">
+    <div class="card">
+      <div class="card-head"><h2>创建 API Key</h2></div>
+      <div class="grid-3">
+        <div class="field" style="margin-bottom:0">
+          <label>备注名称</label>
+          <input id="newKeyName" placeholder="例如：Magpie / Codex 直连" />
+        </div>
+        <div class="field" style="margin-bottom:0">
+          <label>并发上限（0 = 无限）</label>
+          <input id="newKeyConc" type="number" min="0" value="0" />
+        </div>
+        <button class="primary" onclick="createKey()" style="height:34px">创建 Key</button>
+      </div>
+      <div id="envKeyTip" class="hint" style="margin-top:8px;"></div>
+    </div>
+    <div class="card">
+      <div class="card-head">
+        <h2>已有 Keys</h2>
+        <span class="hint">Key 默认脱敏显示防截图泄露，点击「复制」始终复制完整值</span>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>名称</th><th>Key</th><th>状态</th><th>并发 (当前/上限)</th><th>请求数</th><th>Tokens (P/C/R)</th><th>操作</th></tr>
+          </thead>
+          <tbody id="keysBody"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- PLAYGROUND -->
+  <section id="tab-playground" class="hidden">
+    <div class="card chat-shell">
+      <div class="chat-toolbar">
+        <select id="pgModel" title="选择模型"></select>
+        <select id="pgAccount" title="账号路由"><option value="">自动轮询账号</option></select>
+        <label class="hint" style="display:flex;align-items:center;gap:5px;cursor:pointer;"><input id="pgStream" type="checkbox" checked /> 流式</label>
+        <button class="sm" onclick="$('pgAdv').classList.toggle('hidden')">高级 (System / Tools)</button>
+        <button class="sm" style="margin-left:auto" onclick="clearChat()">新对话</button>
+      </div>
+      <div id="pgAdv" class="adv-drawer hidden">
+        <div class="grid-2">
+          <div class="field" style="margin-bottom:0">
+            <label>System Prompt（可选）</label>
+            <textarea id="pgSystem" style="min-height:60px" placeholder="例如：用简洁中文回答"></textarea>
+          </div>
+          <div class="field" style="margin-bottom:0">
+            <label>Tools JSON（可选，测试 Prompt 级 Tool Calling 桥接）</label>
+            <textarea id="pgTools" style="min-height:60px" placeholder='[{"type":"function","function":{"name":"read_file","description":"Read file","parameters":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}}}]'></textarea>
+          </div>
+        </div>
+      </div>
+      <div id="chatList" class="chat-list">
+        <div class="chat-empty">直接输入消息即可在线对话（免填 API Key，走管理面板登录态）<br>按 <b>Enter</b> 发送，<b>Shift + Enter</b> 换行</div>
+      </div>
+      <div class="chat-composer">
+        <textarea id="pgInput" placeholder="输入消息...（Enter 发送，Shift+Enter 换行）"></textarea>
+        <button id="pgSendBtn" class="primary" onclick="sendChat()">发送</button>
+        <button id="pgStopBtn" class="danger hidden" onclick="stopChat()">停止</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- LOGS -->
+  <section id="tab-logs" class="hidden">
+    <div class="card">
+      <div class="card-head">
+        <div class="row">
+          <h2>最近调用日志</h2>
+          <input id="logSearch" placeholder="搜索模型 / 账号 / 摘要 / 错误" oninput="renderLogs()" style="width:220px" />
+          <select id="logFilter" onchange="renderLogs()">
+            <option value="all">全部</option>
+            <option value="success">成功</option>
+            <option value="error">失败</option>
+          </select>
+        </div>
+        <div class="row">
+          <button onclick="loadLogs()">刷新</button>
+          <button class="danger" onclick="clearLogs()">清空日志</button>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>时间</th><th>模型</th><th>账号</th><th>Key</th><th>状态</th><th>耗时</th><th>Tokens (P/C/R/Cache)</th><th>工具</th><th>摘要 / 错误</th></tr>
+          </thead>
+          <tbody id="logsBody"></tbody>
+        </table>
+      </div>
+      <div class="hint" style="margin-top:8px;">点击任意一行可查看完整错误/摘要详情。</div>
+    </div>
+  </section>
+
+  <!-- SETTINGS -->
+  <section id="tab-settings" class="hidden">
+    <div class="grid-2">
+      <div class="card">
+        <div class="card-head">
+          <h2>快速接入配置</h2>
+          <div class="row" style="gap:4px">
+            <button id="snBtn-magpie" class="sm ghost active" onclick="showSnippet('magpie')">Magpie</button>
+            <button id="snBtn-codex" class="sm ghost" onclick="showSnippet('codex')">Codex CLI</button>
+            <button id="snBtn-curl" class="sm ghost" onclick="showSnippet('curl')">cURL</button>
+          </div>
+        </div>
+        <pre id="snippetOut" class="out"></pre>
+        <button style="margin-top:10px" onclick="copyText($('snippetOut').textContent)">复制配置</button>
+      </div>
+      <div>
+        <div class="card">
+          <div class="card-head">
+            <h2>Cookie 获取插件</h2>
+            <a href="/admin/extension.zip"><button class="sm primary">⬇ 下载扩展 (.zip)</button></a>
+          </div>
+          <div class="hint" style="line-height:1.65;">
+            解压后在 Chrome / Edge 打开 <code>chrome://extensions/</code> → 开启「开发者模式」→「加载已解压的扩展程序」选择解压目录即可。<br>
+            仅读取 <code>freecode.sh</code> / <code>auth.freecode.sh</code> Cookie，支持一键复制与直推本服务。
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-head"><h2>当前服务参数</h2></div>
+          <div class="kv" id="sysInfoKv"></div>
+        </div>
+        <div class="card">
+          <div class="card-head"><h2>修改管理员账号密码</h2></div>
+          <div class="field"><label>当前密码</label><input id="curPass" type="password" /></div>
+          <div class="field"><label>新用户名</label><input id="newAdminUser" value="admin" /></div>
+          <div class="field"><label>新密码（至少 4 位）</label><input id="newAdminPass" type="password" /></div>
+          <button class="primary" onclick="updateAdminPass()">保存</button>
+        </div>
+      </div>
+    </div>
+  </section>
+</div>
+
+<!-- IMPORT MODAL -->
+<div id="importModal" class="modal-bg hidden" onclick="if(event.target===this)closeModal('importModal')">
+  <div class="modal">
+    <div class="card-head">
+      <h2 id="importTitle">导入账号 Cookie</h2>
+      <button class="sm" onclick="closeModal('importModal')">关闭</button>
+    </div>
+    <div id="singleImportForm">
+      <div class="field">
+        <label>粘贴登录凭证（下面 <b>3 种方式任选其一</b>，系统自动识别）</label>
+        <div style="background:#0e141f;border:1px solid var(--border);border-radius:8px;padding:9px 11px;font-size:12px;color:#b9c7dc;line-height:1.65;margin-bottom:4px;">
+          <div><b>① 插件一键获取（最推荐）</b>：<a href="/admin/extension.zip" style="color:var(--accent-h);font-weight:600;text-decoration:none;border-bottom:1px dashed var(--accent);">⬇ 下载插件 (.zip)</a> → 解压 → <code>chrome://extensions/</code> 开开发者模式 → 加载解压文件夹 → 登录 <code>freecode.sh</code> 后点图标一键复制或推送。</div>
+          <div><b>② 浏览器 Network（免装插件）</b>：按 <code>F12</code> → <b>Network</b> → 搜 <code>get-session</code>（没有就按 <code>F5</code>）→ 右键 <b>Copy → Copy as cURL</b> → 整段粘贴进来。</div>
+          <div><b>③ 直接粘 Token 值</b>：按 <code>F12</code> → <b>Application → Cookies → https://freecode.sh</b> → 找 <code>__Secure-freecode.session_token</code> 行 → <b>只复制 Value 那一串粘贴即可</b>（也不用管 <code>SID</code>/<code>NID</code> 等 Google Cookie）。</div>
+        </div>
+        <textarea id="impCookie" style="min-height:100px" placeholder="在这里粘贴：插件复制的内容 / Copy as cURL 整段 / 或者只粘 Value 那一串都可以"></textarea>
+      </div>
+      <div class="grid-2">
+        <div class="field"><label>备注名（可选）</label><input id="impLabel" placeholder="acc-1" /></div>
+        <div class="field"><label>代理（可选，http:// 或 socks5://）</label><input id="impProxy" placeholder="留空直连" /></div>
+      </div>
+      <div class="grid-2">
+        <div class="field"><label>并发上限（0 = 无限，推荐默认 0）</label><input id="impConc" type="number" min="0" value="0" /></div>
+        <div class="field" style="justify-content:flex-end;">
+          <label style="display:flex;align-items:center;gap:6px;"><input id="impVerify" type="checkbox" checked /> 导入时立刻校验 session 与额度</label>
+          <label style="display:flex;align-items:center;gap:6px;"><input id="impScratch" type="checkbox" checked /> 使用 scratch 常驻项目</label>
+        </div>
+      </div>
+      <button id="impSingleBtn" class="primary" onclick="submitSingleImport()">确认导入</button>
+    </div>
+    <div id="batchImportForm" class="hidden">
+      <div class="field">
+        <div class="row" style="justify-content:space-between;margin-bottom:4px;">
+          <label style="margin:0">粘贴多行 TXT 或导出的 JSON，也可直接选择导出文件</label>
+          <label class="sm" style="cursor:pointer;color:var(--accent-h);border:1px solid rgba(79,140,255,0.35);border-radius:7px;padding:3px 9px;font-size:12px;">
+            选择 .json / .txt 文件
+            <input id="impBatchFile" type="file" accept=".json,.txt,application/json,text/plain" class="hidden" onchange="loadBatchFile(this)" />
+          </label>
+        </div>
+        <textarea id="impBatchText" style="min-height:150px" placeholder="cookie|||label|||proxy|||并发(0=无限) 或直接粘贴/选择导出的 JSON 数组"></textarea>
+      </div>
+      <button id="impBatchBtn" class="primary" onclick="submitBatchImport()">开始批量导入</button>
+    </div>
+  </div>
+</div>
+
+<!-- EDIT ACCOUNT MODAL -->
+<div id="editModal" class="modal-bg hidden" onclick="if(event.target===this)closeModal('editModal')">
+  <div class="modal">
+    <div class="card-head">
+      <h2>编辑账号</h2>
+      <button class="sm" onclick="closeModal('editModal')">关闭</button>
+    </div>
+    <input type="hidden" id="editId" />
+    <div class="grid-2">
+      <div class="field"><label>备注</label><input id="editLabel" /></div>
+      <div class="field"><label>并发上限（0 = 无限）</label><input id="editConc" type="number" min="0" /></div>
+    </div>
+    <div class="field"><label>代理（留空则清除代理直连）</label><input id="editProxy" placeholder="http://127.0.0.1:7890" /></div>
+    <div class="field"><label>替换 Cookie（留空不修改）</label><textarea id="editCookie" style="min-height:66px"></textarea></div>
+    <div class="row" style="margin-bottom:12px;gap:14px;">
+      <label style="display:flex;align-items:center;gap:5px;"><input id="editEnabled" type="checkbox" /> 启用</label>
+      <label style="display:flex;align-items:center;gap:5px;"><input id="editScratch" type="checkbox" /> scratch 常驻项目</label>
+      <label style="display:flex;align-items:center;gap:5px;"><input id="editClearCd" type="checkbox" /> 清除冷却与报错</label>
+    </div>
+    <div class="row" style="justify-content:space-between;">
+      <button class="primary" onclick="submitEdit()">保存修改</button>
+    </div>
+    <div class="divider"></div>
+    <div class="row" style="justify-content:space-between;gap:8px;flex-wrap:wrap;">
+      <div class="hint" id="editProjInfo">当前常驻项目：-</div>
+      <div class="row" style="gap:6px;">
+        <button class="sm" title="通过接口自动删除该账号下由 freecode2api 创建的旧 scratch/api-workspace 项目，不动你的个人项目" onclick="cleanupProjects($('editId').value)">一键清理临时项目</button>
+        <button class="sm warn" onclick="resetProj($('editId').value)">重置项目</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- EDIT KEY MODAL -->
+<div id="editKeyModal" class="modal-bg hidden" onclick="if(event.target===this)closeModal('editKeyModal')">
+  <div class="modal" style="max-width:440px">
+    <div class="card-head">
+      <h2>编辑 API Key</h2>
+      <button class="sm" onclick="closeModal('editKeyModal')">关闭</button>
+    </div>
+    <input type="hidden" id="ekId" />
+    <div class="field"><label>备注名称</label><input id="ekName" /></div>
+    <div class="field"><label>并发上限（0 = 无限）</label><input id="ekConc" type="number" min="0" /></div>
+    <div class="field"><label style="display:flex;align-items:center;gap:6px;"><input id="ekEnabled" type="checkbox" /> 启用</label></div>
+    <button class="primary" onclick="submitEditKey()">保存</button>
+  </div>
+</div>
+
+<!-- EXPORT MODAL -->
+<div id="exportModal" class="modal-bg hidden" onclick="if(event.target===this)closeModal('exportModal')">
+  <div class="modal" style="max-width:440px">
+    <div class="card-head">
+      <h2 id="exportTitle">导出账号</h2>
+      <button class="sm" onclick="closeModal('exportModal')">关闭</button>
+    </div>
+    <div class="notice" style="margin-bottom:12px;">
+      导出文件包含<b>明文会话 Cookie</b>，请妥善保管，切勿上传到网盘/Git 或发送给他人。
+    </div>
+    <div class="field">
+      <label>导出格式</label>
+      <select id="exportFmt">
+        <option value="json">JSON（含备注/代理/并发/启用状态，完整迁移）</option>
+        <option value="txt">TXT（每行 cookie|||label|||proxy|||并发，方便批量导入）</option>
+      </select>
+    </div>
+    <button class="primary" onclick="submitExport()">立即下载</button>
+  </div>
+</div>
+
+<!-- TEST RESULT MODAL -->
+<div id="testModal" class="modal-bg hidden" onclick="if(event.target===this)closeModal('testModal')">
+  <div class="modal">
+    <div class="card-head">
+      <h2 id="testModalTitle">账号测试结果</h2>
+      <button class="sm" onclick="closeModal('testModal')">关闭</button>
+    </div>
+    <div id="testModalBody"></div>
+  </div>
+</div>
+
+<!-- BATCH UPDATE MODAL -->
+<div id="batchModal" class="modal-bg hidden" onclick="if(event.target===this)closeModal('batchModal')">
+  <div class="modal" style="max-width:420px">
+    <div class="card-head">
+      <h2 id="batchModalTitle">批量设置</h2>
+      <button class="sm" onclick="closeModal('batchModal')">关闭</button>
+    </div>
+    <div class="field">
+      <label id="batchModalLabel">值</label>
+      <input id="batchModalInput" />
+    </div>
+    <button class="primary" onclick="submitBatchModal()">应用到已选账号</button>
+  </div>
+</div>
+
+<!-- LOG DETAIL MODAL -->
+<div id="logModal" class="modal-bg hidden" onclick="if(event.target===this)closeModal('logModal')">
+  <div class="modal">
+    <div class="card-head">
+      <h2>调用详情</h2>
+      <button class="sm" onclick="closeModal('logModal')">关闭</button>
+    </div>
+    <div id="logModalBody"></div>
+  </div>
+</div>
+
+<div id="toast" class="toast hidden"></div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let toastTimer, refreshTimer;
+let cachedKeys = [];
+let cachedAccounts = [];
+let cachedLogs = [];
+let cachedOverview = null;
+let selectedIds = new Set();
+let revealedKeys = new Set();
+let currentSnippet = "magpie";
+
+function toast(msg, kind = "ok") {
+  const el = $("toast");
+  el.textContent = msg;
+  el.className = "toast " + kind;
+  el.classList.remove("hidden");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.add("hidden"), 3500);
+}
+function esc(s) { return String(s ?? "").replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c])); }
+function fmtDur(sec) {
+  if (sec == null) return "-";
+  if (sec <= 0) return "已过期";
+  const d = Math.floor(sec / 86400), h = Math.floor((sec % 86400) / 3600), m = Math.floor((sec % 3600) / 60);
+  if (d > 0) return `${d}天 ${h}小时`;
+  if (h > 0) return `${h}小时 ${m}分`;
+  return `${m}分`;
+}
+function fmtTime(ts) { return ts ? new Date(ts * 1000).toLocaleString() : "-"; }
+function fmtConc(active, max) { return `${active || 0}/${(!max || max <= 0) ? '∞' : max}`; }
+function maskKey(k) {
+  if (!k || k.length <= 18) return k;
+  return k.slice(0, 14) + "••••••••" + k.slice(-4);
+}
+function closeModal(id) { $(id).classList.add("hidden"); }
+
+async function api(path, opts = {}) {
+  const res = await fetch(path, {
+    credentials: "include",
+    headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
+    ...opts,
+  });
+  let data = null;
+  try { data = await res.json(); } catch {}
+  if (res.status === 401 && path !== "/admin/login") { showLogin(); throw new Error("请先登录"); }
+  if (!res.ok) throw new Error((data && (data.detail || data.message)) || `HTTP ${res.status}`);
+  return data;
+}
+
+function showLogin() { $("loginView").classList.remove("hidden"); $("appView").classList.add("hidden"); }
+function showApp() { $("loginView").classList.add("hidden"); $("appView").classList.remove("hidden"); }
+
+async function doLogin() {
+  $("loginErr").textContent = "";
+  try {
+    await api("/admin/login", { method: "POST", body: JSON.stringify({ username: $("loginUser").value.trim(), password: $("loginPass").value }) });
+    showApp();
+    await refreshAll();
+  } catch (e) { $("loginErr").textContent = e.message; }
+}
+async function doLogout() {
+  clearInterval(refreshTimer);
+  await api("/admin/logout", { method: "POST" }).catch(() => {});
+  showLogin();
+}
+function toggleAutoRefresh() {
+  clearInterval(refreshTimer);
+  if ($("autoRefresh").checked) {
+    refreshTimer = setInterval(() => refreshAll(true), 30000);
+    toast("已开启 30s 自动刷新");
+  }
+}
+
+function switchTab(name) {
+  document.querySelectorAll(".tab").forEach(b => b.classList.toggle("active", b.dataset.tab === name));
+  ["accounts", "keys", "playground", "logs", "settings"].forEach(t => $("tab-" + t).classList.toggle("hidden", t !== name));
+  if (name === "logs") loadLogs();
+  if (name === "keys") loadKeys();
+  if (name === "settings") { renderSysInfo(); showSnippet(currentSnippet); }
+}
+
+function openImportModal(batch) {
+  $("importTitle").textContent = batch ? "批量导入 Cookie" : "导入账号 Cookie";
+  $("singleImportForm").classList.toggle("hidden", batch);
+  $("batchImportForm").classList.toggle("hidden", !batch);
+  $("importModal").classList.remove("hidden");
+}
+
+async function refreshAll(silent = false) {
+  try {
+    const [ov, accs, keys] = await Promise.all([api("/admin/overview"), api("/admin/accounts"), api("/admin/keys")]);
+    cachedOverview = ov;
+    renderStats(ov);
+    renderModels(ov.models || [], ov.default_model);
+    cachedAccounts = accs.items || [];
+    for (const id of [...selectedIds]) { if (!cachedAccounts.some(a => a.id === id)) selectedIds.delete(id); }
+    renderAccounts();
+    renderAccountPicker(cachedAccounts);
+    cachedKeys = keys.items || [];
+    renderKeys(cachedKeys, keys.has_env_api_key);
+    renderSysInfo();
+    showSnippet(currentSnippet);
+  } catch (e) {
+    if (!silent && e.message !== "请先登录") toast(e.message, "err");
+  }
+}
+
+function renderStats(ov) {
+  const avg = ov.avg_daily_used_ratio == null ? "-" : (ov.avg_daily_used_ratio * 100).toFixed(2) + "%";
+  const st = ov.stats || {};
+  const rate = st.requests_total ? ((st.requests_success / st.requests_total) * 100).toFixed(0) + "%" : "-";
+  const totalTok = (st.prompt_tokens || 0) + (st.completion_tokens || 0);
+  $("statsGrid").innerHTML = `
+    <div class="stat"><div class="label">账号总数 / 启用</div><div class="val">${ov.accounts_total} / ${ov.accounts_enabled}</div><div class="sub">冷却 ${ov.accounts_cooling} · 快过期 ${ov.accounts_expiring_soon}</div></div>
+    <div class="stat"><div class="label">平均今日额度消耗</div><div class="val">${avg}</div><div class="sub">日窗口每 24h 自动重置</div></div>
+    <div class="stat"><div class="label">累计请求 (成功率)</div><div class="val">${st.requests_success || 0} / ${st.requests_total || 0}</div><div class="sub">成功率 ${rate}</div></div>
+    <div class="stat"><div class="label">累计 Tokens</div><div class="val">${totalTok >= 1000 ? (totalTok/1000).toFixed(1)+'k' : totalTok}</div><div class="sub">思考 R: ${st.reasoning_tokens || 0}</div></div>
+    <div class="stat"><div class="label">模型目录</div><div class="val" style="font-size:14px;margin-top:6px;">${(ov.models||[]).map(m=>esc(m.id)).join(", ") || "-"}</div><div class="sub">默认: ${esc(ov.default_model || "-")}</div></div>
+  `;
+}
+
+function renderModels(models, def) {
+  const sel = $("pgModel");
+  const cur = sel.value;
+  sel.innerHTML = models.map(m => `<option value="${esc(m.id)}">${esc(m.id)} (${esc(m.label||m.id)})${m.id===def?' ★':''}</option>`).join("");
+  if (cur && [...sel.options].some(o => o.value === cur)) sel.value = cur;
+}
+function renderAccountPicker(items) {
+  const sel = $("pgAccount");
+  const cur = sel.value;
+  sel.innerHTML = `<option value="">自动轮询账号</option>` + items.map(a =>
+    `<option value="${esc(a.id)}">${esc(a.label || a.email || a.id)}${a.enabled ? '' : ' (禁用)'}</option>`
+  ).join("");
+  if (cur && [...sel.options].some(o => o.value === cur)) sel.value = cur;
+}
+
+function filteredAccounts() {
+  const q = ($("accSearch").value || "").trim().toLowerCase();
+  const f = $("accFilter").value;
+  return cachedAccounts.filter(a => {
+    if (f === "ready" && (!a.enabled || a.cooldown_seconds > 0)) return false;
+    if (f === "cooling" && a.cooldown_seconds <= 0) return false;
+    if (f === "disabled" && a.enabled) return false;
+    if (f === "expiring" && !a.expiring_soon) return false;
+    if (q) {
+      const hay = `${a.id} ${a.label||""} ${a.email||""} ${a.proxy||""} ${a.last_error||""}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+}
+
+function toggleSelectAll(checked) {
+  for (const a of filteredAccounts()) {
+    if (checked) selectedIds.add(a.id);
+    else selectedIds.delete(a.id);
+  }
+  renderAccounts();
+}
+function toggleSelectOne(id, checked) {
+  if (checked) selectedIds.add(id);
+  else selectedIds.delete(id);
+  updateBatchBar();
+}
+function updateBatchBar() {
+  $("batchCount").textContent = `已选 ${selectedIds.size} 个`;
+  $("batchBar").classList.toggle("hidden", selectedIds.size === 0);
+}
+
+function renderAccounts() {
+  const items = filteredAccounts();
+  updateBatchBar();
+  const selAll = $("selAllAcc");
+  if (selAll) selAll.checked = items.length > 0 && items.every(a => selectedIds.has(a.id));
+
+  if (!items.length) {
+    $("accountsBody").innerHTML = `<tr><td colspan="9" style="color:var(--muted);text-align:center;padding:26px;">${cachedAccounts.length ? '无匹配账号' : '暂无账号，点击右上角「+ 导入 Cookie」开始'}</td></tr>`;
+    return;
+  }
+  $("accountsBody").innerHTML = items.map(a => {
+    const pct = a.daily_used_ratio == null ? null : Math.min(100, a.daily_used_ratio * 100);
+    const barCls = pct == null ? "" : pct > 85 ? "err" : pct > 60 ? "warn" : "";
+    const concStr = fmtConc(a.active_concurrency, a.max_concurrency);
+    const statusBadge = !a.enabled
+      ? `<span class="badge err">禁用</span>`
+      : a.cooldown_seconds > 0
+      ? `<span class="badge warn">冷却 ${a.cooldown_seconds}s</span>`
+      : `<span class="badge ok">可用 (${concStr})</span>`;
+    const expBadge = a.session_expires_in == null
+      ? "-"
+      : `<span class="${a.expiring_soon ? 'badge warn' : ''}">${fmtDur(a.session_expires_in)}</span>`;
+    const cloud = a.cloud_limit_ms
+      ? `${Math.round((a.cloud_used_ms||0)/60000)}/${Math.round(a.cloud_limit_ms/60000)}m`
+      : "-";
+    return `<tr>
+      <td><input type="checkbox" ${selectedIds.has(a.id)?'checked':''} onchange="toggleSelectOne('${a.id}', this.checked)" /></td>
+      <td><b>${esc(a.label || a.email || a.id)}</b><div class="mono hint">${esc(a.email || a.id)}</div><div class="hint">请求 ${a.requests_count} · ${(a.cookie_keys||[]).length} cookies</div></td>
+      <td>${statusBadge}<div class="hint">并发上限: ${(!a.max_concurrency||a.max_concurrency<=0)?'无限':a.max_concurrency}</div></td>
+      <td>${expBadge}<div class="hint">${a.session_expires_at ? esc(fmtTime(a.session_expires_at)) : ''}</div></td>
+      <td>${pct == null ? "-" : `${pct.toFixed(2)}%<div class="bar"><span class="${barCls}" style="width:${Math.max(1, pct)}%"></span></div>`}<div class="hint">${a.daily_resets_in!=null ? '重置 '+fmtDur(a.daily_resets_in) : ''}</div></td>
+      <td class="mono">${cloud}<div class="hint">存储 ${a.storage_fill ?? "-"}%</div></td>
+      <td class="mono" style="font-size:11.5px">${esc(a.proxy || "直连")}</td>
+      <td style="max-width:190px;color:${a.last_error?'var(--err)':'var(--muted)'};font-size:11.5px;word-break:break-word;">${esc(a.last_error || "-")}</td>
+      <td style="white-space:nowrap">
+        <div class="row" style="gap:4px;flex-wrap:nowrap;">
+          <button class="sm" onclick="testAccount('${a.id}')">测试</button>
+          <button class="sm" onclick="refreshAccount('${a.id}')">保活</button>
+          <button class="sm" onclick="openEdit('${a.id}')">编辑</button>
+          <button class="sm ${a.enabled ? 'warn' : ''}" onclick="toggleAccount('${a.id}', ${!a.enabled})">${a.enabled ? '停用' : '启用'}</button>
+          <button class="sm danger" onclick="deleteAccount('${a.id}')">删</button>
+        </div>
+      </td>
+    </tr>`;
+  }).join("");
+}
+
+async function submitSingleImport() {
+  const btn = $("impSingleBtn");
+  btn.disabled = true; btn.textContent = "校验导入中...";
+  try {
+    const r = await api("/admin/accounts/import", {
+      method: "POST",
+      body: JSON.stringify({
+        cookie: $("impCookie").value,
+        label: $("impLabel").value.trim() || null,
+        proxy: $("impProxy").value.trim() || null,
+        max_concurrency: Math.max(0, Number($("impConc").value) || 0),
+        verify: $("impVerify").checked,
+        use_scratch_project: $("impScratch").checked,
+      }),
+    });
+    closeModal("importModal");
+    $("impCookie").value = "";
+    toast("导入成功" + (r.sync_warning ? `（警告: ${r.sync_warning}）` : ""));
+    await refreshAll();
+  } catch (e) { toast(e.message, "err"); }
+  finally { btn.disabled = false; btn.textContent = "确认导入"; }
+}
+
+async function loadBatchFile(input) {
+  const file = input?.files?.[0];
+  if (!file) return;
+  try {
+    $("impBatchText").value = await file.text();
+    toast(`已读取文件：${file.name}`);
+  } catch (e) {
+    toast("读取文件失败: " + e.message, "err");
+  } finally {
+    input.value = "";
+  }
+}
+
+async function submitBatchImport() {
+  const raw = $("impBatchText").value.trim();
+  if (!raw) return toast("请输入至少一条 Cookie 或导出的 JSON", "err");
+  let items = [];
+  if (raw.startsWith("[")) {
+    try {
+      const arr = JSON.parse(raw);
+      if (!Array.isArray(arr) || !arr.length) throw new Error("JSON 数组为空");
+      items = arr.map(x => ({
+        cookie: x.cookie || (x.cookies ? JSON.stringify(x.cookies) : ""),
+        label: x.label || x.email || null,
+        proxy: x.proxy || null,
+        max_concurrency: Math.max(0, Number(x.max_concurrency ?? 0) || 0),
+        enabled: x.enabled !== false,
+        use_scratch_project: x.use_scratch_project !== false,
+        verify: true,
+      })).filter(x => x.cookie);
+    } catch (e) {
+      return toast("JSON 解析失败: " + e.message, "err");
+    }
+  } else {
+    const lines = raw.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+    items = lines.map(line => {
+      const parts = line.split("|||");
+      return {
+        cookie: parts[0].trim(),
+        label: (parts[1] || "").trim() || null,
+        proxy: (parts[2] || "").trim() || null,
+        max_concurrency: Math.max(0, Number(parts[3] ?? 0) || 0),
+        verify: true,
+      };
+    });
+  }
+  if (!items.length) return toast("未找到可导入的账号条目", "err");
+  const btn = $("impBatchBtn");
+  btn.disabled = true; btn.textContent = "批量校验导入中...";
+  try {
+    const r = await api("/admin/accounts/batch-import", { method: "POST", body: JSON.stringify({ items }) });
+    closeModal("importModal");
+    $("impBatchText").value = "";
+    toast(`批量导入完成：${r.ok_count}/${r.total} 成功`, r.ok_count === r.total ? "ok" : "err");
+    await refreshAll();
+  } catch (e) { toast(e.message, "err"); }
+  finally { btn.disabled = false; btn.textContent = "开始批量导入"; }
+}
+
+let exportSelectedOnly = false;
+function openExportModal(selectedOnly) {
+  exportSelectedOnly = !!selectedOnly;
+  const count = selectedOnly ? selectedIds.size : cachedAccounts.length;
+  if (!count) return toast("当前没有可导出的账号", "err");
+  $("exportTitle").textContent = selectedOnly ? `导出选中账号 (${count} 个)` : `导出全部账号 (${count} 个)`;
+  $("exportModal").classList.remove("hidden");
+}
+async function submitExport() {
+  const fmt = $("exportFmt").value || "json";
+  const ids = exportSelectedOnly ? [...selectedIds] : [];
+  try {
+    const res = await fetch("/admin/accounts/export", {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ids, format: fmt }),
+    });
+    if (res.status === 401) { showLogin(); throw new Error("请先登录"); }
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = fmt === "txt" ? "freecode2api-accounts.txt" : "freecode2api-accounts.json";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    closeModal("exportModal");
+    toast("导出文件已开始下载，请妥善保管");
+  } catch (e) {
+    toast("导出失败: " + e.message, "err");
+  }
+}
+
+function openEdit(id) {
+  const a = cachedAccounts.find(x => x.id === id);
+  if (!a) return;
+  $("editId").value = a.id;
+  $("editLabel").value = a.label || "";
+  $("editProxy").value = a.proxy || "";
+  $("editConc").value = a.max_concurrency ?? 0;
+  $("editCookie").value = "";
+  $("editEnabled").checked = !!a.enabled;
+  $("editScratch").checked = !!a.use_scratch_project;
+  $("editClearCd").checked = false;
+  $("editProjInfo").textContent = a.warm_project_id
+    ? `当前常驻项目：${a.warm_project_id.slice(0, 12)}…（自动复用，一般无需重置）`
+    : "尚未创建常驻项目（首次请求自动创建）";
+  $("editModal").classList.remove("hidden");
+}
+
+async function submitEdit() {
+  const id = $("editId").value;
+  try {
+    await api(`/admin/accounts/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify({
+        label: $("editLabel").value,
+        proxy: $("editProxy").value,
+        update_proxy: true,
+        max_concurrency: Math.max(0, Number($("editConc").value) || 0),
+        cookie: $("editCookie").value.trim() || null,
+        enabled: $("editEnabled").checked,
+        use_scratch_project: $("editScratch").checked,
+        clear_cooldown: $("editClearCd").checked,
+      }),
+    });
+    closeModal("editModal");
+    toast("已保存");
+    await refreshAll();
+  } catch (e) { toast(e.message, "err"); }
+}
+
+async function batchUpdate(patch) {
+  const ids = [...selectedIds];
+  if (!ids.length) return;
+  try {
+    const r = await api("/admin/accounts/batch-update", { method: "POST", body: JSON.stringify({ ids, ...patch }) });
+    toast(`已更新 ${r.updated} 个账号`);
+    await refreshAll();
+  } catch (e) { toast(e.message, "err"); }
+}
+let batchModalKind = "";
+function openBatchModal(kind) {
+  batchModalKind = kind;
+  if (kind === "conc") {
+    $("batchModalTitle").textContent = "批量修改并发上限";
+    $("batchModalLabel").textContent = "并发上限（0 = 无限）";
+    $("batchModalInput").type = "number";
+    $("batchModalInput").min = "0";
+    $("batchModalInput").placeholder = "0";
+    $("batchModalInput").value = "0";
+  } else {
+    $("batchModalTitle").textContent = "批量修改代理";
+    $("batchModalLabel").textContent = "代理地址（留空则清除代理直连）";
+    $("batchModalInput").type = "text";
+    $("batchModalInput").placeholder = "http://127.0.0.1:7890";
+    $("batchModalInput").value = "";
+  }
+  $("batchModal").classList.remove("hidden");
+  $("batchModalInput").focus();
+}
+async function submitBatchModal() {
+  const val = $("batchModalInput").value.trim();
+  closeModal("batchModal");
+  if (batchModalKind === "conc") {
+    await batchUpdate({ max_concurrency: Math.max(0, parseInt(val, 10) || 0) });
+  } else {
+    await batchUpdate({ proxy: val, update_proxy: true });
+  }
+}
+async function batchRefresh() {
+  const ids = [...selectedIds];
+  if (!ids.length) return;
+  toast(`正在并发保活 ${ids.length} 个选中账号...`);
+  try {
+    const r = await api("/admin/accounts/batch-refresh", { method: "POST", body: JSON.stringify({ ids }) });
+    const ok = r.results.filter(x => x.ok).length;
+    toast(`选中保活完成：${ok}/${r.results.length}`);
+    await refreshAll();
+  } catch (e) { toast(e.message, "err"); }
+}
+async function clearLogs() {
+  if (!confirm("确定清空所有调用日志？")) return;
+  try {
+    const r = await api("/admin/logs", { method: "DELETE" });
+    toast(`已清空 ${r.cleared} 条日志`);
+    await loadLogs();
+    await refreshAll(true);
+  } catch (e) { toast(e.message, "err"); }
+}
+async function batchDelete() {
+  const ids = [...selectedIds];
+  if (!ids.length || !confirm(`确定删除选中的 ${ids.length} 个账号？`)) return;
+  try {
+    const r = await api("/admin/accounts/batch-delete", { method: "POST", body: JSON.stringify({ ids }) });
+    selectedIds.clear();
+    toast(`已删除 ${r.deleted} 个账号`);
+    await refreshAll();
+  } catch (e) { toast(e.message, "err"); }
+}
+
+async function refreshAccount(id) {
+  try { await api(`/admin/accounts/${id}/refresh`, { method: "POST" }); toast("保活与额度已刷新"); await refreshAll(); }
+  catch (e) { toast(e.message, "err"); await refreshAll(); }
+}
+async function refreshAllAccounts() {
+  toast("正在并发保活刷新全部账号...");
+  try {
+    const r = await api("/admin/accounts/refresh-all", { method: "POST" });
+    const ok = r.results.filter(x => x.ok).length;
+    toast(`已刷新 ${ok}/${r.results.length}`);
+    await refreshAll();
+  } catch (e) { toast(e.message, "err"); }
+}
+async function testAccount(id) {
+  const a = cachedAccounts.find(x => x.id === id);
+  $("testModalTitle").textContent = `测试账号：${a?.label || a?.email || id}`;
+  $("testModalBody").innerHTML = `<div class="hint">正在通过 WebSocket 发起对话测试（约 15~30s）...</div>`;
+  $("testModal").classList.remove("hidden");
+  try {
+    const r = await api(`/admin/accounts/${id}/test`, { method: "POST", body: JSON.stringify({ mode: "chat", model: "free", prompt: "只回复 OK" }) });
+    const u = r.usage || {};
+    $("testModalBody").innerHTML = `
+      <div class="kv">
+        <div>状态</div><div><span class="badge ok">成功</span> · ${r.duration_ms}ms</div>
+        <div>Tokens</div><div class="mono">P:${u.prompt_tokens||0} / C:${u.completion_tokens||0} / R:${u.reasoning_tokens||0} / Cache:${u.cached_tokens||0}</div>
+        <div>常驻项目</div><div class="mono">${esc(r.warm_project_id || "-")}</div>
+        <div>本次对话</div><div class="mono">${esc(r.warm_chat_id || "-")}</div>
+      </div>
+      ${r.reasoning ? `<pre class="out">[思考过程]\n${esc(r.reasoning)}</pre>` : ""}
+      <pre class="out">${esc(r.reply || "(空回复)")}</pre>
+    `;
+    await refreshAll(true);
+  } catch (e) {
+    $("testModalBody").innerHTML = `<div class="badge err" style="margin-bottom:8px;">测试失败</div><pre class="out">${esc(e.message)}</pre>`;
+    await refreshAll(true);
+  }
+}
+async function resetProj(id) {
+  if (!confirm("解绑当前账号复用的常驻项目？（下次请求会自动新建）")) return;
+  try {
+    await api(`/admin/accounts/${id}/reset-project`, { method: "POST" });
+    toast("已解绑常驻项目");
+    closeModal("editModal");
+    await refreshAll();
+  } catch (e) { toast(e.message, "err"); }
+}
+async function cleanupProjects(id) {
+  if (!confirm("将通过 API 自动清理该账号下旧的 api-workspace / scratch 临时项目（不会删除你网页上自建的个人项目），继续？")) return;
+  toast("正在清理云端临时项目...");
+  try {
+    const r = await api(`/admin/accounts/${id}/cleanup-projects?include_warm=true`, { method: "POST" });
+    toast(`已扫描 ${r.scanned} 个，清理 ${r.deleted_count} 个临时项目，当前存储 ${r.storage_fill ?? "-"}%`);
+    await refreshAll(true);
+    closeModal("editModal");
+  } catch (e) { toast(e.message, "err"); }
+}
+async function deleteAccount(id) {
+  if (!confirm("确定删除该账号？")) return;
+  try { await api(`/admin/accounts/${id}`, { method: "DELETE" }); selectedIds.delete(id); toast("已删除"); await refreshAll(); }
+  catch (e) { toast(e.message, "err"); }
+}
+async function toggleAccount(id, enabled) {
+  try {
+    await api(`/admin/accounts/${id}`, { method: "PATCH", body: JSON.stringify({ enabled }) });
+    toast(enabled ? "已启用账号" : "已停用账号");
+    await refreshAll(true);
+  } catch (e) { toast(e.message, "err"); }
+}
+async function refreshModels() {
+  try { const r = await api("/admin/models/refresh", { method: "POST" }); toast("模型已同步: " + (r.models||[]).map(m=>m.id).join(", ")); await refreshAll(); }
+  catch (e) { toast(e.message, "err"); }
+}
+
+// API KEYS
+async function loadKeys() {
+  const r = await api("/admin/keys");
+  cachedKeys = r.items || [];
+  renderKeys(cachedKeys, r.has_env_api_key);
+}
+function toggleRevealKey(id) {
+  if (revealedKeys.has(id)) revealedKeys.delete(id);
+  else revealedKeys.add(id);
+  renderKeys(cachedKeys, $("envKeyTip").dataset.hasEnv === "1");
+}
+function renderKeys(items, hasEnv) {
+  $("envKeyTip").dataset.hasEnv = hasEnv ? "1" : "0";
+  $("envKeyTip").textContent = hasEnv ? "提示：当前 .env 已配置回退 API_KEY（环境变量 Key 也可调用 /v1/*）。" : "";
+  $("keysBody").innerHTML = items.length ? items.map(k => {
+    const shown = revealedKeys.has(k.id);
+    const dispKey = shown ? k.key : maskKey(k.key);
+    return `<tr>
+      <td><b>${esc(k.name)}</b></td>
+      <td class="mono">
+        ${esc(dispKey)}
+        <button class="sm" onclick="toggleRevealKey('${k.id}')">${shown?'隐藏':'显示'}</button>
+        <button class="sm" onclick="copyText('${esc(k.key)}')">复制</button>
+      </td>
+      <td>${k.enabled ? '<span class="badge ok">启用</span>' : '<span class="badge err">禁用</span>'}</td>
+      <td class="mono">${fmtConc(k.active_concurrency, k.max_concurrency)}</td>
+      <td class="mono">${k.requests_count}</td>
+      <td class="mono">${k.prompt_tokens}/${k.completion_tokens}/${k.reasoning_tokens}</td>
+      <td style="white-space:nowrap">
+        <div class="row" style="gap:4px;flex-wrap:nowrap">
+          <button class="sm" onclick="openEditKey('${k.id}')">编辑</button>
+          <button class="sm" onclick="toggleKey('${k.id}', ${!k.enabled})">${k.enabled?'禁用':'启用'}</button>
+          <button class="sm danger" onclick="delKey('${k.id}')">删</button>
+        </div>
+      </td>
+    </tr>`;
+  }).join("") : `<tr><td colspan="7" style="color:var(--muted);text-align:center;padding:18px;">暂无自定义 Key</td></tr>`;
+}
+async function createKey() {
+  try {
+    await api("/admin/keys", { method: "POST", body: JSON.stringify({ name: $("newKeyName").value.trim() || "Default Key", max_concurrency: Math.max(0, Number($("newKeyConc").value) || 0) }) });
+    $("newKeyName").value = "";
+    $("newKeyConc").value = "0";
+    toast("已创建（默认无限并发）");
+    await loadKeys();
+    showSnippet(currentSnippet);
+  } catch (e) { toast(e.message, "err"); }
+}
+function openEditKey(id) {
+  const k = cachedKeys.find(x => x.id === id);
+  if (!k) return;
+  $("ekId").value = k.id;
+  $("ekName").value = k.name || "";
+  $("ekConc").value = k.max_concurrency ?? 0;
+  $("ekEnabled").checked = !!k.enabled;
+  $("editKeyModal").classList.remove("hidden");
+}
+async function submitEditKey() {
+  const id = $("ekId").value;
+  try {
+    await api(`/admin/keys/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify({
+        name: $("ekName").value.trim(),
+        max_concurrency: Math.max(0, Number($("ekConc").value) || 0),
+        enabled: $("ekEnabled").checked,
+      }),
+    });
+    closeModal("editKeyModal");
+    toast("Key 已更新");
+    await loadKeys();
+  } catch (e) { toast(e.message, "err"); }
+}
+async function toggleKey(id, enabled) {
+  await api(`/admin/keys/${id}`, { method: "PATCH", body: JSON.stringify({ enabled }) });
+  await loadKeys();
+}
+async function delKey(id) {
+  if (!confirm("删除此 Key？")) return;
+  await api(`/admin/keys/${id}`, { method: "DELETE" });
+  await loadKeys();
+}
+
+// LOGS
+async function loadLogs() {
+  try {
+    const r = await api("/admin/logs?limit=150");
+    cachedLogs = r.items || [];
+    renderLogs();
+  } catch (e) { toast(e.message, "err"); }
+}
+function renderLogs() {
+  const q = ($("logSearch").value || "").trim().toLowerCase();
+  const f = $("logFilter").value;
+  const rows = cachedLogs.filter(l => {
+    if (f !== "all" && l.status !== f) return false;
+    if (q) {
+      const hay = `${l.model} ${l.upstream_model} ${l.account_id||""} ${l.api_key_name||""} ${l.prompt_preview||""} ${l.error||""}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+  $("logsBody").innerHTML = rows.length ? rows.map((l, idx) => `<tr class="clickable" onclick="openLogDetail(${cachedLogs.indexOf(l)})">
+    <td class="mono" style="white-space:nowrap">${esc(fmtTime(l.ts))}</td>
+    <td class="mono">${esc(l.model)}${l.model!==l.upstream_model?` → ${esc(l.upstream_model)}`:''}${l.stream?' (S)':''}</td>
+    <td class="mono">${esc(l.account_id || "-")}</td>
+    <td>${esc(l.api_key_name || "-")}</td>
+    <td>${l.status==='success'?'<span class="badge ok">成功</span>':'<span class="badge err">失败</span>'}</td>
+    <td class="mono">${l.duration_ms}ms</td>
+    <td class="mono">${l.prompt_tokens}/${l.completion_tokens}/${l.reasoning_tokens}/${l.cached_tokens}</td>
+    <td>${l.has_tools ? `✓ (${l.tool_calls_count})` : '-'}</td>
+    <td style="max-width:250px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11.5px;color:${l.error?'var(--err)':'var(--muted)'}">${esc(l.error || l.prompt_preview || "-")}</td>
+  </tr>`).join("") : `<tr><td colspan="9" style="color:var(--muted);text-align:center;padding:18px;">暂无匹配日志</td></tr>`;
+}
+function openLogDetail(idx) {
+  const l = cachedLogs[idx];
+  if (!l) return;
+  $("logModalBody").innerHTML = `
+    <div class="kv">
+      <div>时间</div><div class="mono">${esc(fmtTime(l.ts))}</div>
+      <div>模型</div><div class="mono">${esc(l.model)} → ${esc(l.upstream_model)} (${l.stream?'流式':'非流式'})</div>
+      <div>账号 / Key</div><div class="mono">${esc(l.account_id||"-")} / ${esc(l.api_key_name||"-")}</div>
+      <div>状态 / 耗时</div><div>${l.status==='success'?'<span class="badge ok">成功</span>':'<span class="badge err">失败</span>'} · ${l.duration_ms}ms</div>
+      <div>Tokens</div><div class="mono">P:${l.prompt_tokens} / C:${l.completion_tokens} / R:${l.reasoning_tokens} / Cache:${l.cached_tokens}</div>
+      <div>工具调用</div><div>${l.has_tools ? `已启用（返回 ${l.tool_calls_count} 个 tool_call）` : '未启用'}</div>
+    </div>
+    ${l.prompt_preview ? `<pre class="out">[Prompt 摘要]\n${esc(l.prompt_preview)}</pre>` : ""}
+    ${l.error ? `<pre class="out" style="color:#ff99a4">[错误详情]\n${esc(l.error)}</pre>` : ""}
+  `;
+  $("logModal").classList.remove("hidden");
+}
+
+// PLAYGROUND ONLINE CHAT
+let chatHistory = [];
+let chatAbort = null;
+function clearChat() { if (chatAbort) stopChat(); chatHistory = []; renderChat(); }
+function stopChat() {
+  if (chatAbort) { chatAbort.abort(); chatAbort = null; }
+  $("pgSendBtn").disabled = false; $("pgStopBtn").classList.add("hidden");
+}
+function renderChat() {
+  const box = $("chatList");
+  if (!chatHistory.length) {
+    box.innerHTML = `<div class="chat-empty">直接输入消息即可在线对话（免填 API Key，走管理面板登录态）<br>按 <b>Enter</b> 发送，<b>Shift + Enter</b> 换行</div>`;
+    return;
+  }
+  box.innerHTML = chatHistory.map(m => {
+    if (m.role === "user") return `<div class="msg user"><div class="bubble">${esc(m.content)}</div></div>`;
+    const rsnHtml = m.reasoning ? `<details><summary>思考过程 (${m.reasoning.length} 字)</summary><pre>${esc(m.reasoning)}</pre></details>` : "";
+    const tcHtml = (m.tool_calls || []).map(tc =>
+      `<div class="tc-card"><div class="tc-head">tool_call: ${esc(tc.function?.name || '')}</div><pre>${esc(tc.function?.arguments || '')}</pre></div>`
+    ).join("");
+    const bodyTxt = m.content || (m.pending ? "思考中..." : "");
+    const bubbleHtml = (bodyTxt || !tcHtml) ? `<div class="bubble${m.error?' err':''}">${esc(bodyTxt)}</div>` : "";
+    const metaHtml = m.metaText ? `<div class="msg-meta">${esc(m.metaText)}</div>` : "";
+    return `<div class="msg assistant">${rsnHtml}${bubbleHtml}${tcHtml}${metaHtml}</div>`;
+  }).join("");
+  box.scrollTop = box.scrollHeight;
+}
+async function sendChat() {
+  const input = $("pgInput");
+  const text = input.value.trim();
+  if (!text || chatAbort) return;
+  const toolsTxt = $("pgTools").value.trim();
+  let tools = null;
+  if (toolsTxt) {
+    try { tools = JSON.parse(toolsTxt); }
+    catch { toast("Tools JSON 格式错误", "err"); return; }
+  }
+  chatHistory.push({ role: "user", content: text });
+  const assistantMsg = { role: "assistant", content: "", reasoning: "", tool_calls: [], pending: true, error: false, metaText: "" };
+  chatHistory.push(assistantMsg);
+  input.value = "";
+  renderChat();
+
+  const sys = $("pgSystem").value.trim();
+  const payloadMsgs = [];
+  if (sys) payloadMsgs.push({ role: "system", content: sys });
+  for (const m of chatHistory.slice(0, -1)) {
+    const item = { role: m.role, content: m.content };
+    if (m.tool_calls?.length) item.tool_calls = m.tool_calls;
+    payloadMsgs.push(item);
+  }
+  const body = { model: $("pgModel").value || "free", messages: payloadMsgs, stream: $("pgStream").checked, account_id: $("pgAccount").value || null };
+  if (tools) body.tools = tools;
+
+  chatAbort = new AbortController();
+  $("pgSendBtn").disabled = true; $("pgStopBtn").classList.remove("hidden");
+  const t0 = performance.now();
+  try {
+    const res = await fetch("/admin/playground/chat", {
+      method: "POST", credentials: "include", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body), signal: chatAbort.signal,
+    });
+    if (res.status === 401) { showLogin(); throw new Error("请先登录"); }
+    if (!body.stream) {
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      const msg = data.choices?.[0]?.message || {};
+      assistantMsg.content = msg.content || "";
+      assistantMsg.reasoning = msg.reasoning_content || "";
+      assistantMsg.tool_calls = msg.tool_calls || [];
+      assistantMsg.pending = false;
+      const u = data.usage || {};
+      assistantMsg.metaText = `${Math.round(performance.now()-t0)}ms · ${data.meta?.account_id||"-"} · tokens ${u.prompt_tokens||0}/${u.completion_tokens||0}${u.completion_tokens_details?.reasoning_tokens?` (R:${u.completion_tokens_details.reasoning_tokens})`:''}`;
+      renderChat(); return;
+    }
+    if (!res.ok) throw new Error((await res.text()) || `HTTP ${res.status}`);
+    const reader = res.body.getReader();
+    const dec = new TextDecoder();
+    let buf = "", usage = null, meta = null;
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      const lines = buf.split("\n"); buf = lines.pop() || "";
+      for (const line of lines) {
+        if (!line.startsWith("data: ")) continue;
+        const raw = line.slice(6).trim();
+        if (raw === "[DONE]") continue;
+        try {
+          const obj = JSON.parse(raw);
+          if (obj.error) { assistantMsg.error = true; assistantMsg.content += (assistantMsg.content ? "\n" : "") + (obj.error.message || JSON.stringify(obj.error)); }
+          const d = obj.choices?.[0]?.delta || {};
+          if (d.reasoning_content) assistantMsg.reasoning += d.reasoning_content;
+          if (d.content) { assistantMsg.pending = false; assistantMsg.content += d.content; }
+          if (d.tool_calls) { assistantMsg.pending = false; assistantMsg.tool_calls.push(...d.tool_calls); }
+          if (obj.usage) usage = obj.usage;
+          if (obj.meta) meta = obj.meta;
+          renderChat();
+        } catch {}
+      }
+    }
+    assistantMsg.pending = false;
+    assistantMsg.metaText = `${meta?.duration_ms ?? Math.round(performance.now()-t0)}ms · ${meta?.account_id||"-"}${usage?` · tokens ${usage.prompt_tokens||0}/${usage.completion_tokens||0}`:''}`;
+    renderChat();
+  } catch (e) {
+    assistantMsg.pending = false;
+    if (e.name === "AbortError") assistantMsg.metaText = "已手动停止";
+    else { assistantMsg.error = true; assistantMsg.content = "请求失败: " + e.message; }
+    renderChat();
+  } finally {
+    chatAbort = null; $("pgSendBtn").disabled = false; $("pgStopBtn").classList.add("hidden");
+  }
+}
+$("pgInput").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendChat(); }
+});
+
+// SETTINGS
+function renderSysInfo() {
+  const s = cachedOverview?.settings;
+  if (!s) return;
+  $("sysInfoKv").innerHTML = `
+    <div>PLUGINS_MODE</div><div class="mono">${esc(s.plugins_mode)}</div>
+    <div>USE_SCRATCH_PROJECT</div><div class="mono">${s.use_scratch_project ? "true" : "false"}</div>
+    <div>RESET_CHAT_PER_REQUEST</div><div class="mono">${s.reset_chat_per_request ? "true" : "false"}</div>
+    <div>保活检查周期</div><div class="mono">${Math.round((s.keepalive_interval_seconds||0)/3600)} 小时</div>
+    <div>过期告警阈值</div><div class="mono">${s.session_warn_hours} 小时</div>
+    <div>存储自动清理阈值</div><div class="mono">${s.auto_clean_storage_percent ? s.auto_clean_storage_percent + '%' : '关闭'}</div>
+  `;
+}
+function showSnippet(kind) {
+  currentSnippet = kind;
+  ["magpie", "codex", "curl"].forEach(k => $("snBtn-" + k).classList.toggle("active", k === kind));
+  const base = location.origin + "/v1";
+  const key = cachedKeys.find(k => k.enabled)?.key || "<你的 API_KEY>";
+  if (kind === "magpie") {
+    $("snippetOut").textContent = JSON.stringify({
+      name: "freecode2api",
+      type: "openai-compatible",
+      baseUrl: base,
+      apiKey: key,
+      models: (cachedOverview?.models || [{id:"free"},{id:"muse-ember"}]).map(m => m.id)
+    }, null, 2);
+  } else if (kind === "codex") {
+    $("snippetOut").textContent =
+`# ~/.codex/config.toml
+model = "free"
+model_provider = "freecode2api"
+
+[model_providers.freecode2api]
+name = "freecode2api"
+base_url = "${base}"
+wire_api = "responses"
+env_key = "FREECODE_API_KEY"
+
+# 环境变量: export FREECODE_API_KEY="${key}"`;
+  } else {
+    $("snippetOut").textContent =
+`curl ${base}/chat/completions \\
+  -H "Authorization: Bearer ${key}" \\
+  -H "Content-Type: application/json" \\
+  -d '{"model":"free","messages":[{"role":"user","content":"只回复 OK"}]}'`;
+  }
+}
+async function updateAdminPass() {
+  try {
+    await api("/admin/account", { method: "POST", body: JSON.stringify({ current_password: $("curPass").value, new_username: $("newAdminUser").value, new_password: $("newAdminPass").value }) });
+    toast("管理员凭据已更新"); $("curPass").value = ""; $("newAdminPass").value = "";
+  } catch (e) { toast(e.message, "err"); }
+}
+function copyText(txt) {
+  navigator.clipboard?.writeText(txt).then(() => toast("已复制完整内容")).catch(() => toast("复制失败", "err"));
+}
+
+(async () => {
+  try { await api("/admin/me"); showApp(); await refreshAll(); }
+  catch { showLogin(); }
+})();
+</script>
+</body>
+</html>

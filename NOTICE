@@ -1,0 +1,18 @@
+Third-Party Notices
+===================
+
+`freecode2api` uses the following open-source dependencies (installed at build/runtime via `requirements.txt`):
+
+- FastAPI — MIT License (https://github.com/fastapi/fastapi)
+- Starlette — BSD-3-Clause License (https://github.com/encode/starlette)
+- Uvicorn — BSD-3-Clause License (https://github.com/Kludex/uvicorn)
+- Pydantic — MIT License (https://github.com/pydantic/pydantic)
+- httpx — BSD-3-Clause License (https://github.com/encode/httpx)
+- socksio (via `httpx[socks]`) — BSD-3-Clause License (https://github.com/sethmlarson/socksio)
+- websockets — BSD-3-Clause License (https://github.com/python-websockets/websockets)
+- python-socks — Apache License 2.0 (https://github.com/romis2012/python-socks)
+- python-dotenv — BSD-3-Clause License (https://github.com/theskumar/python-dotenv)
+
+The bundled Chrome/Edge Cookie helper extension (`extension/`) uses only vanilla HTML, CSS, JavaScript, and browser-provided Manifest V3 APIs with no external third-party libraries.
+
+Trademarks and service names mentioned in documentation (such as `freecode.sh`, OpenAI, Anthropic, Magpie, Codex, Chrome, Edge) belong to their respective owners. This project is independent and unofficial.

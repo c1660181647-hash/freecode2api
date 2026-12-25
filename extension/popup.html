@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<title>freecode2api Cookie 助手</title>
+<style>
+  :root {
+    --bg: #0c0f14;
+    --panel: #141a24;
+    --panel-2: #1b2332;
+    --border: #273247;
+    --text: #e8eef7;
+    --muted: #8b9bb4;
+    --accent: #4f8cff;
+    --ok: #2ecc71;
+    --warn: #f5a623;
+    --err: #ff5c6c;
+  }
+  * { box-sizing: border-box; }
+  body {
+    width: 340px;
+    margin: 0;
+    padding: 14px;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    font-size: 13px;
+    line-height: 1.45;
+  }
+  .head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 12px;
+  }
+  .brand { font-size: 15px; font-weight: 700; display: flex; align-items: center; gap: 7px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+  .dot.ok { background: var(--ok); box-shadow: 0 0 6px rgba(46,204,113,0.7); }
+  .dot.err { background: var(--err); }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 12px;
+    margin-bottom: 10px;
+  }
+  .row { display: flex; gap: 8px; align-items: center; }
+  .mono { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 11.5px; }
+  .muted { color: var(--muted); font-size: 11.5px; }
+  .badge {
+    display: inline-block; padding: 2px 7px; border-radius: 999px;
+    font-size: 11px; font-weight: 600;
+  }
+  .badge.ok { background: rgba(46,204,113,0.14); color: var(--ok); border: 1px solid rgba(46,204,113,0.3); }
+  .badge.err { background: rgba(255,92,108,0.14); color: var(--err); border: 1px solid rgba(255,92,108,0.3); }
+  .field { display: flex; flex-direction: column; gap: 4px; margin-bottom: 8px; }
+  .field label { font-size: 11.5px; color: var(--muted); }
+  input, textarea {
+    width: 100%; background: var(--panel-2); border: 1px solid var(--border); color: var(--text);
+    border-radius: 7px; padding: 6px 8px; font-size: 12px; outline: none; font-family: inherit;
+  }
+  input:focus, textarea:focus { border-color: var(--accent); }
+  textarea { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 11px; min-height: 56px; resize: vertical; }
+  button {
+    width: 100%; border-radius: 8px; padding: 7px 10px; cursor: pointer;
+    font-size: 12.5px; font-weight: 600; border: 1px solid var(--border);
+    background: var(--panel-2); color: var(--text);
+  }
+  button:hover:not(:disabled) { border-color: #3d4f6e; }
+  button:disabled { opacity: 0.55; cursor: not-allowed; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.ok { background: rgba(46,204,113,0.16); border-color: rgba(46,204,113,0.45); color: var(--ok); }
+  .hidden { display: none !important; }
+  .msg { font-size: 12px; margin-top: 8px; word-break: break-word; }
+  .msg.ok { color: var(--ok); }
+  .msg.err { color: var(--err); }
+  .msg.warn { color: var(--warn); }
+  details summary { cursor: pointer; font-size: 12px; color: var(--muted); user-select: none; }
+</style>
+</head>
+<body>
+  <div class="head">
+    <div class="brand"><span id="statusDot" class="dot"></span>freecode2api Cookie 助手</div>
+    <button id="refreshBtn" style="width:auto;padding:3px 8px;font-size:11px;">刷新</button>
+  </div>
+
+  <div class="card">
+    <div class="row" style="justify-content:space-between;margin-bottom:6px;">
+      <span id="statusBadge" class="badge">检测中...</span>
+      <span id="expiryText" class="muted"></span>
+    </div>
+    <div id="tokenInfo" class="muted mono" style="margin-bottom:8px;">正在读取 auth.freecode.sh ...</div>
+
+    <div id="actionsFound" class="hidden">
+      <div class="row" style="margin-bottom:6px;">
+        <button id="copyBtn" class="primary">一键复制 Cookie</button>
+        <button id="copyTokenOnlyBtn" style="width:auto;white-space:nowrap;">仅值</button>
+      </div>
+      <details>
+        <summary>查看/手动复制 Cookie 内容</summary>
+        <textarea id="previewBox" readonly style="margin-top:6px;"></textarea>
+      </details>
+    </div>
+
+    <div id="actionsMissing" class="hidden">
+      <button id="openLoginBtn" class="primary">打开 freecode.sh 登录</button>
+    </div>
+  </div>
+
+  <div id="pushCard" class="card hidden">
+    <details id="pushDetails" open>
+      <summary style="font-weight:600;color:var(--text);margin-bottom:8px;">一键推送到 freecode2api</summary>
+      <div class="field">
+        <label>freecode2api 服务地址</label>
+        <input id="serverUrl" placeholder="http://127.0.0.1:18710" />
+      </div>
+      <div class="row" style="margin-bottom:8px;">
+        <div class="field" style="flex:0.8;margin-bottom:0">
+          <label>管理员用户名</label>
+          <input id="adminUser" placeholder="admin" />
+        </div>
+        <div class="field" style="flex:1.2;margin-bottom:0">
+          <label>面板密码（或 ADMIN_KEY）</label>
+          <input id="adminSecret" type="password" placeholder="已登录面板可留空" />
+        </div>
+      </div>
+      <div class="row" style="margin-bottom:8px;">
+        <div class="field" style="flex:1;margin-bottom:0">
+          <label>备注名（可选）</label>
+          <input id="accLabel" placeholder="自动用邮箱" />
+        </div>
+        <div class="field" style="flex:1;margin-bottom:0">
+          <label>代理（可选）</label>
+          <input id="accProxy" placeholder="留空直连" />
+        </div>
+      </div>
+      <button id="pushBtn" class="ok">推送并导入账号池</button>
+      <div id="pushMsg" class="msg hidden"></div>
+    </details>
+  </div>
+
+  <div class="muted" style="text-align:center;">仅读取 freecode.sh Cookie，不上传任何第三方服务器</div>
+
+  <script src="popup.js"></script>
+</body>
+</html>

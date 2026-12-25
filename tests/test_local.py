@@ -1,0 +1,548 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+# Point DATA_DIR to an isolated temp directory before importing app modules
+_TMP_DIR = tempfile.TemporaryDirectory()
+os.environ["DATA_DIR"] = _TMP_DIR.name
+os.environ["API_KEY"] = "sk-test-env-key"
+os.environ["ADMIN_KEY"] = "sk-test-admin-key"
+os.environ["ADMIN_USERNAME"] = "admin"
+os.environ["ADMIN_PASSWORD"] = "testpass"
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+from app.accounts import (  # noqa: E402
+    Account,
+    merge_set_cookie_headers,
+    parse_cookie_input,
+    pool,
+)
+from app.freecode_client import (  # noqa: E402
+    ConversationReducer,
+    FreecodeError,
+    StreamEvent,
+    _parse_ws_payload,
+    classify_error,
+    freecode_client,
+)
+from app.main import app  # noqa: E402
+from app.prompt_bridge import (  # noqa: E402
+    ToolCallStreamParser,
+    build_prompt_payload,
+)
+from app.routers.openai import resolve_model_id  # noqa: E402
+
+
+class TestCookieParsing(unittest.TestCase):
+    def test_raw_cookie_header(self):
+        jar = parse_cookie_input("Cookie: __Secure-better-auth.session_token=abc123; foo=bar")
+        self.assertEqual(jar["__Secure-better-auth.session_token"], "abc123")
+        self.assertEqual(jar["foo"], "bar")
+
+    def test_bare_session_token_value(self):
+        tok = "fakeSessionTokenForUnitTest123456.sigABCdefGHIjklMNO%3D"
+        self.assertEqual(parse_cookie_input(tok), {"__Secure-freecode.session_token": tok})
+        tok_b64 = "abcDEF1234567890+/token_value=="
+        self.assertEqual(parse_cookie_input(tok_b64), {"__Secure-freecode.session_token": tok_b64})
+        self.assertEqual(parse_cookie_input("short"), {})
+
+    def test_curl_snippet(self):
+        curl_b = """curl 'https://auth.freecode.sh/api/auth/get-session' -H 'accept: */*' -b '__Secure-better-auth.session_token=xyz; theme=dark'"""
+        self.assertEqual(parse_cookie_input(curl_b), {"__Secure-better-auth.session_token": "xyz", "theme": "dark"})
+        curl_h = """curl 'https://auth.freecode.sh/api/auth/get-session' -H 'cookie: __Secure-freecode.session_token=abc.def; _k_state=1'"""
+        self.assertEqual(parse_cookie_input(curl_h), {"__Secure-freecode.session_token": "abc.def", "_k_state": "1"})
+
+    def test_json_cookie_editor_filters_domain(self):
+        raw = json.dumps(
+            [
+                {"name": "sid", "value": "1", "domain": ".freecode.sh"},
+                {"name": "other", "value": "2", "domain": ".google.com"},
+            ]
+        )
+        self.assertEqual(parse_cookie_input(raw), {"sid": "1"})
+
+    def test_merge_set_cookie_updates_and_expires(self):
+        jar = {"a": "old", "b": "keep", "c": "del"}
+        changed = merge_set_cookie_headers(
+            jar,
+            [
+                "a=new; Path=/; HttpOnly; Secure",
+                "c=gone; Max-Age=0; Path=/",
+                "d=added; Path=/",
+            ],
+        )
+        self.assertTrue(changed)
+        self.assertEqual(jar, {"a": "new", "b": "keep", "d": "added"})
+
+
+class TestWSReducerAndFraming(unittest.TestCase):
+    def test_ndjson_chunked_buffering(self):
+        buf: list[str] = []
+        f1 = _parse_ws_payload('{"type":"ready","seq":1}\n{"type":"del', buf)
+        self.assertEqual(len(f1), 1)
+        self.assertEqual(f1[0]["type"], "ready")
+        f2 = _parse_ws_payload('ta","text":"hi"}\n', buf)
+        self.assertEqual(len(f2), 1)
+        self.assertEqual(f2[0]["type"], "delta")
+        self.assertEqual(buf, [])
+
+    def test_single_json_frame_without_newline(self):
+        buf: list[str] = []
+        frames = _parse_ws_payload('{"type":"ready","epoch":"e1","seq":2}', buf)
+        self.assertEqual(frames, [{"type": "ready", "epoch": "e1", "seq": 2}])
+
+    def test_reducer_snapshot_delta_messages_merge(self):
+        r = ConversationReducer("proj-1")
+        r.apply({"type": "snapshot", "status": {"id": "proj-1", "busy": False}, "epoch": "e1", "seq": 1})
+        self.assertFalse(r.ready)
+        r.apply({"type": "ready", "epoch": "e1", "seq": 1})
+        self.assertTrue(r.ready)
+        r.apply({"type": "status", "status": {"id": "proj-1", "busy": True}, "seq": 2})
+        r.apply({"type": "delta", "messageId": "m2", "part": "reasoning", "ordinal": 0, "text": "[freecode:neon-summary]Think"})
+        r.apply({"type": "delta", "messageId": "m2", "part": "reasoning", "ordinal": 0, "text": "ing..."})
+        r.apply({"type": "delta", "messageId": "m2", "part": "text", "ordinal": 0, "text": "O"})
+        r.apply({"type": "delta", "messageId": "m2", "part": "text", "ordinal": 0, "text": "K"})
+
+        txt, rsn = r.extract_text_parts(r.messages[0])
+        self.assertEqual(txt, "OK")
+        self.assertEqual(rsn, "Thinking...")
+
+        # Finalized messages replaces delta parts cleanly without duplicating
+        r.apply(
+            {
+                "type": "messages",
+                "messages": [
+                    {
+                        "id": "m2",
+                        "type": "assistant",
+                        "content": [
+                            {"type": "reasoning", "text": "Thinking..."},
+                            {"type": "text", "text": "OK"},
+                        ],
+                        "usage": {"input": 100, "output": 5, "reasoning": 10, "cacheRead": 50, "cacheWrite": 0},
+                    }
+                ],
+            }
+        )
+        txt2, rsn2 = r.extract_text_parts(r.messages[0])
+        self.assertEqual(txt2, "OK")
+        self.assertEqual(rsn2, "Thinking...")
+
+
+class TestPromptBridge(unittest.TestCase):
+    def test_plain_single_turn_passthrough(self):
+        text, files, tools_on, alias_map = build_prompt_payload([{"role": "user", "content": "只回复 OK"}])
+        self.assertEqual(text, "只回复 OK")
+        self.assertEqual(files, [])
+        self.assertFalse(tools_on)
+        self.assertEqual(alias_map, {})
+
+    def test_tools_injection_and_tool_result_roundtrip(self):
+        tools = [
+            {
+                "type": "function",
+                "function": {
+                    "name": "read_file",
+                    "description": "Read a file",
+                    "parameters": {"type": "object", "properties": {"path": {"type": "string"}}},
+                },
+            }
+        ]
+        msgs = [
+            {"role": "system", "content": "Be concise."},
+            {"role": "user", "content": "Read a.txt"},
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {"id": "call_1", "type": "function", "function": {"name": "read_file", "arguments": '{"path":"a.txt"}'}}
+                ],
+            },
+            {"role": "tool", "tool_call_id": "call_1", "name": "read_file", "content": "hello world"},
+        ]
+        text, _, tools_on, alias_map = build_prompt_payload(msgs, tools=tools, tool_choice="auto")
+        self.assertTrue(tools_on)
+        self.assertIn("EXTERNAL HOST BRIDGE", text)
+        self.assertIn("Do NOT call any of your built-in tools", text)
+        self.assertIn("host_fn_read_file", text)
+        self.assertEqual(alias_map, {"host_fn_read_file": "read_file"})
+        self.assertIn("[External Host Tool Result id=call_1 name=host_fn_read_file]", text)
+        self.assertIn("hello world", text)
+
+        # Verify alias unmaps cleanly back to original tool name
+        parser = ToolCallStreamParser(enabled=True, alias_to_orig=alias_map)
+        _, calls = parser.feed('<tool_call>{"name":"host_fn_read_file","arguments":{"path":"b.txt"}}</tool_call>')
+        self.assertEqual(calls[0]["function"]["name"], "read_file")
+
+    def test_streaming_tool_call_parser_split_boundaries(self):
+        parser = ToolCallStreamParser(enabled=True)
+        chunks = [
+            "Let me check ",
+            "<to",
+            "ol_call>{\"name\":\"get_time\",",
+            "\"arguments\":{\"tz\":\"UTC\"}}",
+            "</tool_call> and ",
+            "<tool_call>```json\n{\"name\":\"ping\",\"arguments\":{}}\n```</tool_call>",
+        ]
+        texts = []
+        calls = []
+        for ch in chunks:
+            t, c = parser.feed(ch)
+            texts.append(t)
+            calls.extend(c)
+        ft, fc = parser.finalize()
+        texts.append(ft)
+        calls.extend(fc)
+
+        self.assertEqual("".join(texts), "Let me check  and ")
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0]["function"]["name"], "get_time")
+        self.assertEqual(json.loads(calls[0]["function"]["arguments"]), {"tz": "UTC"})
+        self.assertEqual(calls[1]["function"]["name"], "ping")
+
+
+class TestErrorClassification(unittest.TestCase):
+    def test_classify_known_codes(self):
+        e_vpn = classify_error("vpn_blocked", "blocked", status=403)
+        self.assertTrue(e_vpn.retryable)
+        self.assertFalse(e_vpn.disable_account)
+        self.assertGreaterEqual(e_vpn.cooldown_seconds, 600)
+
+        e_auth = classify_error("invalid_session", "expired", status=401)
+        self.assertTrue(e_auth.disable_account)
+
+        e_ad = classify_error("monetization_turn_limit", "limit", status=429)
+        self.assertTrue(e_ad.retryable)
+        self.assertGreaterEqual(e_ad.cooldown_seconds, 900)
+
+        e_404 = classify_error("workspace_request_failed", "Project not found", status=404)
+        self.assertTrue(e_404.recreate_project)
+
+
+class TestFastAPIEndpoints(unittest.TestCase):
+    def setUp(self):
+        self.client = TestClient(app)
+        pool._accounts.clear()
+        pool._locks.clear()
+
+    def test_health_and_models_auth(self):
+        h = self.client.get("/health")
+        self.assertEqual(h.status_code, 200)
+        self.assertEqual(h.json()["status"], "ok")
+
+        # Unauthorized without API key
+        self.assertEqual(self.client.get("/v1/models").status_code, 401)
+
+        # Authorized with env API key
+        r = self.client.get("/v1/models", headers={"Authorization": "Bearer sk-test-env-key"})
+        self.assertEqual(r.status_code, 200)
+        ids = [m["id"] for m in r.json()["data"]]
+        self.assertIn("free", ids)
+        self.assertIn("muse-ember", ids)
+
+    def test_model_aliases(self):
+        self.assertEqual(resolve_model_id("deepseek-4.1-flash"), "free")
+        self.assertEqual(resolve_model_id("freecode/muse-ember-1.1"), "muse-ember")
+        self.assertEqual(resolve_model_id("muse-ember"), "muse-ember")
+
+    def test_admin_login_and_ui_index(self):
+        page = self.client.get("/")
+        self.assertEqual(page.status_code, 200)
+        self.assertIn("freecode2api", page.text)
+
+        self.assertEqual(self.client.get("/admin/overview").status_code, 401)
+        login = self.client.post("/admin/login", json={"username": "admin", "password": "testpass"})
+        self.assertEqual(login.status_code, 200)
+        tok = login.json().get("session_token")
+        self.assertTrue(bool(tok))
+        # Also works as Bearer token (used by Chrome extension)
+        ov = self.client.get("/admin/overview", headers={"Authorization": f"Bearer {tok}"})
+        self.assertEqual(ov.status_code, 200)
+        self.assertIn("accounts_total", ov.json())
+
+    def test_chat_completions_non_stream_and_stream_with_tools_and_failover(self):
+        asyncio.run(pool.add_or_update(cookies={"__Secure-better-auth.session_token": "tok1"}, label="acc1", user_id="u1"))
+        asyncio.run(pool.add_or_update(cookies={"__Secure-better-auth.session_token": "tok2"}, label="acc2", user_id="u2"))
+
+        calls = {"n": 0}
+
+        async def fake_stream(account, *, text, funded_model, files=None, timeout_seconds=None):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise FreecodeError("vpn_blocked", "VPN blocked", status=403, retryable=True, cooldown_seconds=600)
+            yield StreamEvent(kind="reasoning", text="Need to call tool.")
+            yield StreamEvent(kind="text", text='Calling now <tool_call>{"name":"echo","arguments":{"x":42}}</tool_call>')
+            yield StreamEvent(
+                kind="usage",
+                usage={
+                    "prompt_tokens": 120,
+                    "completion_tokens": 25,
+                    "reasoning_tokens": 7,
+                    "cached_tokens": 40,
+                },
+            )
+            yield StreamEvent(kind="done", finish_reason="stop")
+
+        tools = [{"type": "function", "function": {"name": "echo", "parameters": {"type": "object"}}}]
+
+        with patch.object(freecode_client, "stream_turn", side_effect=fake_stream), patch.object(
+            freecode_client, "sync_usage", new=AsyncMock(return_value={})
+        ):
+            r = self.client.post(
+                "/v1/chat/completions",
+                headers={"Authorization": "Bearer sk-test-env-key"},
+                json={"model": "deepseek-4.1-flash", "messages": [{"role": "user", "content": "hi"}], "tools": tools},
+            )
+        self.assertEqual(r.status_code, 200)
+        body = r.json()
+        self.assertEqual(calls["n"], 2)  # failover worked!
+        choice = body["choices"][0]
+        self.assertEqual(choice["finish_reason"], "tool_calls")
+        self.assertEqual(choice["message"]["reasoning_content"], "Need to call tool.")
+        self.assertEqual(choice["message"]["tool_calls"][0]["function"]["name"], "echo")
+        self.assertEqual(json.loads(choice["message"]["tool_calls"][0]["function"]["arguments"]), {"x": 42})
+        self.assertEqual(body["usage"]["prompt_tokens_details"]["cached_tokens"], 40)
+        self.assertEqual(body["usage"]["completion_tokens_details"]["reasoning_tokens"], 7)
+
+        # Now test streaming SSE
+        async def fake_stream_ok(account, *, text, funded_model, files=None, timeout_seconds=None):
+            yield StreamEvent(kind="text", text="Hel")
+            yield StreamEvent(kind="text", text="lo!")
+            yield StreamEvent(kind="usage", usage={"prompt_tokens": 10, "completion_tokens": 2, "reasoning_tokens": 0, "cached_tokens": 0})
+            yield StreamEvent(kind="done", finish_reason="stop")
+
+        with patch.object(freecode_client, "stream_turn", side_effect=fake_stream_ok), patch.object(
+            freecode_client, "sync_usage", new=AsyncMock(return_value={})
+        ):
+            sr = self.client.post(
+                "/v1/chat/completions",
+                headers={"Authorization": "Bearer sk-test-env-key"},
+                json={
+                    "model": "free",
+                    "messages": [{"role": "user", "content": "hi"}],
+                    "stream": True,
+                    "stream_options": {"include_usage": True},
+                },
+            )
+        self.assertEqual(sr.status_code, 200)
+        self.assertIn("text/event-stream", sr.headers["content-type"])
+        raw = sr.text
+        self.assertIn('"content": "Hel"', raw)
+        self.assertIn('"content": "lo!"', raw)
+        self.assertIn('"prompt_tokens": 10', raw)
+        self.assertIn("data: [DONE]", raw)
+
+    def test_responses_endpoint_and_admin_playground_no_api_key(self):
+        asyncio.run(pool.add_or_update(cookies={"__Secure-freecode.session_token": "tok1"}, label="acc1", user_id="u1"))
+
+        async def fake_stream_resp(account, *, text, funded_model, files=None, timeout_seconds=None):
+            yield StreamEvent(kind="text", text="Checking ")
+            yield StreamEvent(kind="text", text='<tool_call>{"name":"host_fn_shell","arguments":{"command":"ls"}}</tool_call>')
+            yield StreamEvent(kind="usage", usage={"prompt_tokens": 50, "completion_tokens": 12, "reasoning_tokens": 0, "cached_tokens": 0})
+            yield StreamEvent(kind="done", finish_reason="stop")
+
+        with patch.object(freecode_client, "stream_turn", side_effect=fake_stream_resp), patch.object(
+            freecode_client, "sync_usage", new=AsyncMock(return_value={})
+        ):
+            rr = self.client.post(
+                "/v1/responses",
+                headers={"Authorization": "Bearer sk-test-env-key"},
+                json={
+                    "model": "free",
+                    "instructions": "You are Codex",
+                    "input": [{"role": "user", "content": [{"type": "input_text", "text": "list files"}]}],
+                    "tools": [{"type": "function", "name": "shell", "parameters": {"type": "object", "properties": {"command": {"type": "string"}}}}],
+                    "stream": False,
+                },
+            )
+        self.assertEqual(rr.status_code, 200)
+        rdata = rr.json()
+        self.assertEqual(rdata["object"], "response")
+        fc_items = [x for x in rdata["output"] if x["type"] == "function_call"]
+        self.assertEqual(len(fc_items), 1)
+        self.assertEqual(fc_items[0]["name"], "shell")
+        self.assertEqual(json.loads(fc_items[0]["arguments"]), {"command": "ls"})
+
+        # Admin playground works with session cookie and NO API Key
+        self.client.post("/admin/login", json={"username": "admin", "password": "testpass"})
+        with patch.object(freecode_client, "stream_turn", side_effect=fake_stream_resp), patch.object(
+            freecode_client, "sync_usage", new=AsyncMock(return_value={})
+        ):
+            pr = self.client.post(
+                "/admin/playground/chat",
+                json={
+                    "model": "free",
+                    "messages": [{"role": "user", "content": "hi"}],
+                    "stream": True,
+                },
+            )
+        self.assertEqual(pr.status_code, 200)
+        self.assertIn("text/event-stream", pr.headers["content-type"])
+        self.assertIn('"meta"', pr.text)
+        self.assertIn("data: [DONE]", pr.text)
+
+        # Responses API streaming
+        with patch.object(freecode_client, "stream_turn", side_effect=fake_stream_resp), patch.object(
+            freecode_client, "sync_usage", new=AsyncMock(return_value={})
+        ):
+            rs = self.client.post(
+                "/v1/responses",
+                headers={"Authorization": "Bearer sk-test-env-key"},
+                json={
+                    "model": "free",
+                    "input": "list files",
+                    "tools": [{"type": "function", "name": "shell", "parameters": {"type": "object"}}],
+                    "stream": True,
+                },
+            )
+        self.assertEqual(rs.status_code, 200)
+        self.assertIn("event: response.created", rs.text)
+        self.assertIn("event: response.output_text.delta", rs.text)
+        self.assertIn("event: response.function_call_arguments.done", rs.text)
+        self.assertIn("event: response.completed", rs.text)
+
+    def test_unlimited_concurrency_default_and_batch_update_and_key_edit(self):
+        acc = asyncio.run(pool.add_or_update(cookies={"__Secure-freecode.session_token": "tok_u"}, label="u", user_id="u_inf"))
+        self.assertEqual(acc.max_concurrency, 0)  # default unlimited
+
+        self.client.post("/admin/login", json={"username": "admin", "password": "testpass"})
+        bu = self.client.post(
+            "/admin/accounts/batch-update",
+            json={"ids": [acc.id], "max_concurrency": 3, "proxy": "http://127.0.0.1:7890", "update_proxy": True},
+        )
+        self.assertEqual(bu.status_code, 200)
+        self.assertEqual(bu.json()["updated"], 1)
+        self.assertEqual(pool.get_account(acc.id).max_concurrency, 3)
+        self.assertEqual(pool.get_account(acc.id).proxy, "http://127.0.0.1:7890")
+
+        bu0 = self.client.post("/admin/accounts/batch-update", json={"ids": [acc.id], "max_concurrency": 0})
+        self.assertEqual(bu0.status_code, 200)
+        self.assertEqual(pool.get_account(acc.id).max_concurrency, 0)
+
+        ck = self.client.post("/admin/keys", json={"name": "k1", "max_concurrency": 0})
+        self.assertEqual(ck.status_code, 200)
+        kid = ck.json()["item"]["id"]
+        pk = self.client.patch(f"/admin/keys/{kid}", json={"name": "k1-renamed", "max_concurrency": 5})
+        self.assertEqual(pk.status_code, 200)
+        self.assertEqual(pk.json()["item"]["name"], "k1-renamed")
+        self.assertEqual(pk.json()["item"]["max_concurrency"], 5)
+
+    def test_model_detail_and_clear_logs_and_batch_refresh(self):
+        hdrs = {"Authorization": "Bearer sk-test-env-key"}
+        m = self.client.get("/v1/models/free", headers=hdrs)
+        self.assertEqual(m.status_code, 200)
+        self.assertEqual(m.json()["id"], "free")
+        m_alias = self.client.get("/v1/models/deepseek-4.1-flash", headers=hdrs)
+        self.assertEqual(m_alias.status_code, 200)
+        self.assertEqual(m_alias.json()["id"], "free")
+        self.assertEqual(self.client.get("/v1/models/nonexistent-xyz", headers=hdrs).status_code, 404)
+
+        self.client.post("/admin/login", json={"username": "admin", "password": "testpass"})
+        cl = self.client.delete("/admin/logs")
+        self.assertEqual(cl.status_code, 200)
+        self.assertIn("cleared", cl.json())
+
+        acc = asyncio.run(pool.add_or_update(cookies={"__Secure-freecode.session_token": "tok_br"}, label="br", user_id="u_br"))
+        with patch.object(freecode_client, "sync_account_full", new=AsyncMock(return_value={})):
+            br = self.client.post("/admin/accounts/batch-refresh", json={"ids": [acc.id]})
+        self.assertEqual(br.status_code, 200)
+        self.assertEqual(br.json()["results"], [{"id": acc.id, "ok": True}])
+
+    def test_auto_cleanup_only_deletes_api_owned_projects(self):
+        acc = asyncio.run(pool.add_or_update(cookies={"__Secure-freecode.session_token": "tok_cl"}, label="cl", user_id="u_cl"))
+        acc.warm_project_id = "p-warm"
+        deleted_paths: list[str] = []
+
+        async def fake_request(account, method, path, **kwargs):
+            if method == "GET" and path == "/api/workspace/projects":
+                return 200, [
+                    {"id": "p-user", "name": "my-personal-site"},
+                    {"id": "p-old-api", "name": "api-workspace", "scratch": True},
+                    {"id": "p-scratch-2", "name": "temp", "scratch": True},
+                    {"id": "p-warm", "name": "api-workspace", "scratch": True},
+                ]
+            if method == "DELETE":
+                deleted_paths.append(path)
+                return 204, None
+            if method == "GET" and path == "/api/workspace/storage":
+                return 200, {"fill": 2}
+            if method == "GET" and path == "/api/workspace/cloud-time":
+                return 200, {"usedMs": 0, "limitMs": 28800000, "canStart": True}
+            return 200, {}
+
+        with patch.object(freecode_client, "_request", side_effect=fake_request):
+            res = asyncio.run(freecode_client.cleanup_api_projects(acc, include_warm=False))
+        self.assertEqual(res["scanned"], 4)
+        self.assertEqual(res["deleted_count"], 2)
+        self.assertEqual(deleted_paths, ["/api/workspace/projects/p-old-api", "/api/workspace/projects/p-scratch-2"])
+        self.assertEqual(acc.warm_project_id, "p-warm")  # active warm project kept!
+        self.assertEqual(acc.storage_fill, 2.0)
+
+        # Endpoint check + include_warm=True
+        self.client.post("/admin/login", json={"username": "admin", "password": "testpass"})
+        deleted_paths.clear()
+        with patch.object(freecode_client, "_request", side_effect=fake_request):
+            er = self.client.post(f"/admin/accounts/{acc.id}/cleanup-projects?include_warm=true")
+        self.assertEqual(er.status_code, 200)
+        self.assertIn("/api/workspace/projects/p-warm", deleted_paths)
+        self.assertIsNone(pool.get_account(acc.id).warm_project_id)
+
+        # Verify cloud-time exhausted triggers auto-cooldown until resetsAt
+        future_ms = int((__import__("time").time() + 3600) * 1000)
+        async def fake_ct_exhausted(account, method, path, **kwargs):
+            if path == "/api/workspace/cloud-time":
+                return 200, {"usedMs": 28800000, "limitMs": 28800000, "resetsAt": future_ms, "canStart": False}
+            return 200, {"fill": 1}
+        with patch.object(freecode_client, "_request", side_effect=fake_ct_exhausted):
+            asyncio.run(freecode_client.sync_cloud_and_storage(acc))
+        self.assertEqual(acc.last_error_code, "cloud_time_exhausted")
+        self.assertGreater(acc.cooldown_until, __import__("time").time() + 3000)
+
+    def test_download_extension_zip(self):
+        import io, zipfile
+        # Requires admin auth
+        self.assertEqual(self.client.get("/admin/extension.zip").status_code, 401)
+        self.client.post("/admin/login", json={"username": "admin", "password": "testpass"})
+        r = self.client.get("/admin/extension.zip")
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.headers["content-type"], "application/zip")
+        with zipfile.ZipFile(io.BytesIO(r.content), "r") as zf:
+            names = set(zf.namelist())
+        self.assertIn("freecode2api-extension/manifest.json", names)
+        self.assertIn("freecode2api-extension/popup.html", names)
+        self.assertIn("freecode2api-extension/popup.js", names)
+        self.assertIn("freecode2api-extension/icons/icon128.png", names)
+
+    def test_export_accounts_json_and_txt(self):
+        a1 = asyncio.run(pool.add_or_update(cookies={"__Secure-freecode.session_token": "tok_e1"}, label="one", proxy="http://127.0.0.1:7890", max_concurrency=0, user_id="ue1"))
+        asyncio.run(pool.add_or_update(cookies={"__Secure-freecode.session_token": "tok_e2"}, label="two", max_concurrency=2, user_id="ue2"))
+
+        self.assertEqual(self.client.post("/admin/accounts/export", json={"format": "json"}).status_code, 401)
+        self.client.post("/admin/login", json={"username": "admin", "password": "testpass"})
+
+        rj = self.client.post("/admin/accounts/export", json={"format": "json"})
+        self.assertEqual(rj.status_code, 200)
+        self.assertIn("application/json", rj.headers["content-type"])
+        arr = rj.json()
+        self.assertEqual(len(arr), 2)
+        self.assertTrue(any(x["label"] == "one" and x["cookie"].endswith("tok_e1") for x in arr))
+
+        rt = self.client.post("/admin/accounts/export", json={"ids": [a1.id], "format": "txt"})
+        self.assertEqual(rt.status_code, 200)
+        self.assertEqual(rt.text.strip(), "__Secure-freecode.session_token=tok_e1|||one|||http://127.0.0.1:7890|||0")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

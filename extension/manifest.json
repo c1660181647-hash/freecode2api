@@ -1,0 +1,32 @@
+{
+  "manifest_version": 3,
+  "name": "freecode2api Cookie 助手",
+  "version": "1.0.0",
+  "description": "一键读取 freecode.sh 登录态 Cookie（含 HttpOnly），支持复制或直推至本地/自建 freecode2api。",
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "freecode2api Cookie 助手",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "permissions": [
+    "cookies",
+    "storage"
+  ],
+  "host_permissions": [
+    "https://auth.freecode.sh/*",
+    "https://freecode.sh/*"
+  ],
+  "optional_host_permissions": [
+    "http://*/*",
+    "https://*/*"
+  ]
+}

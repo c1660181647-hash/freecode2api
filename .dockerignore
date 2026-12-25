@@ -1,0 +1,14 @@
+.env
+.env.*
+data/
+tests/
+.git/
+.github/
+__pycache__/
+*.py[cod]
+*.har
+*.log
+*.tmp
+README.md
+LICENSE
+probe_live.py
