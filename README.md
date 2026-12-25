@@ -1,6 +1,6 @@
 # freecode2api
 
-轻量级、非官方的 `freecode.sh` 多账号 Cookie + WebSocket 代理网关，对外提供标准 OpenAI 兼容接口（同时支持 `/v1/chat/completions` 与 `/v1/responses`），可作为 Custom Provider 接入 **Magpie（喜鹊）**、**Codex CLI**、**OpenCode** 或任意 OpenAI SDK 客户端。
+将 **`freecode.sh`** 转换为标准 **OpenAI 兼容 API**（同时支持 `/v1/chat/completions` 与 `/v1/responses`）的轻量级多账号 Cookie + WebSocket 代理网关。**支持完整工具调用（Tool Calling）、本地文件读写、>16k 超长上下文自动分片、单账号自动 FIFO 排队与后台模型映射**，开箱即接 **DeepSeek Harness（`dsh`，工具调用最推荐）**、**Magpie（喜鹊）**、**New API**、**OpenClaw（小龙虾）**、**Hermes（爱马仕）**、**Cline / Roo Code**、**Codex CLI** 及任意 OpenAI SDK 客户端。
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Python 3.12+](https://img.shields.io/badge/Python-3.12%2B-3776ab.svg)](./requirements.txt)
@@ -10,27 +10,52 @@
 
 ---
 
+## 工具调用（Tool Calling）支持与客户端推荐
+
+**支持工具调用、读文件、改代码、跑命令！** 但由于 `freecode.sh` 上游是封装云端 Agent（默认注入 ~9.7k tokens 云端提示词，且单次 `/prompt` 限 16,000 字符），不同客户端和模型的实战体验差异较大：
+
+| 客户端 | 协议 | 工具调用体验 | 说明 |
+| --- | --- | --- | --- |
+| **DeepSeek Harness (`dsh`)** | `openai-completions` / `responses` | **最推荐（实测最稳）** | 实测 **35 个工具全量透传、单轮多工具并发**，成功读取本地文件并分析源码（`free` 与 `gemini-neon` 均已跑通） |
+| **Cline / Roo Code / OpenCode / OpenClaw（小龙虾）/ Hermes（爱马仕）** | `/v1/chat/completions` + `tools` | **推荐** | 标准 OpenAI `function` 工具可直接命中 `<<<RELAY>>>` 桥接协议 |
+| **New API / Magpie / Cherry Studio / Chatbox / LobeChat** | `/v1/chat/completions` | **日常对话推荐** | 纯聊天响应快（4~7s）；若经中转接 Agent 干活，务必确认中转层**未剥离 `tools`** 且超时设 ≥ `120s` |
+| **Codex CLI / Desktop** | `/v1/responses` | **可兼容** | 已适配 `function` / `custom`（如 `apply_patch`）/ `local_shell` / `shell`；部分中转或自定义模型未开启 `supports_tools: true` 时会发出 `raw_tools=0` 导致无法调工具 |
+
+**模型选用建议（针对读文件 / 调工具）：**
+- **`free`（DeepSeek 4.1 Flash）**：**工具调用首选**，遵循 `<<<RELAY>>>` 协议最稳，日额度消耗极低。
+- **`gemini-neon`**（上游限时开放时）：**速度极快**（实测可达 `200+ tok/s`），在 `dsh` 中同样可读取本地大文件。
+- **`muse-ember`**：日常纯聊天不错，但倾向拒绝读取本机磁盘并推荐 `freecode-desktop`，**不建议用于本地工具调用**。
+
+---
+
 ## 核心特性
 
 - **双协议 OpenAI 兼容**
-  - `GET /v1/models`、`GET /v1/models/{model_id}`（动态同步上游 `funded-models`）
-  - `POST /v1/chat/completions`（流式 SSE / 非流式、`reasoning_content`、真实 `usage` 含 `cached_tokens` / `reasoning_tokens`）
-  - `POST /v1/responses`（兼容新版 Codex CLI 直连，支持流式 SSE 事件与 `function_call` / `function_call_output`）
-- **Prompt 级 Tool Calling 桥接**
-  - 上游为封装云端 Agent，不接收原生 `tools` 数组。内置 **`host_fn_*` 双向别名映射 + 防沙箱协议 + 低延迟流式 `<tool_call>` 解析器**，可在 `free`（DeepSeek 4.1 Flash）上完成多轮 `read_file` → `write_file` / `shell` 编码任务，避免误触云端 `/workspace`。
+  - `GET /v1/models`、`GET /v1/models/{model_id}`（动态同步上游 `funded-models`，并露出自定义模型映射）
+  - `POST /v1/chat/completions`（流式 SSE / 非流式、`reasoning_content`、真实 `usage`、兼容旧版 `functions` / `function_call`）
+  - `POST /v1/responses`（兼容流式 SSE 事件、`function_call` / `custom_tool_call` / `local_shell_call` / `shell_call` 及对应 `*_output` 回合闭环）
+- **抗劫持 `<<<RELAY>>>` 工具调用桥接**
+  - 针对上游云端 Agent 容易误触原生工具调用槽（报 `No tool named ... available`）的问题，采用 **`<<<RELAY>>>...<<<END_RELAY>>>` 纯文本中继协议 + `host_fn_*` 双向别名映射 + 防沙箱提示词**（同时向后兼容 `<tool_call>` 解析），避免误触云端 `/workspace` 或盲目推荐 `freecode-desktop`。
+  - 工具定义 JSON 自动紧凑压缩（去缩进与空描述），节省 40%～60% 字符数。
+- **突破 16,000 字符限制（自动无损分片）**
+  - 上游单次 `/prompt` 硬限 16,000 字符。内置 **`LONG_PROMPT_MODE=chunk`**（默认），超长请求在同一新建子会话与同一 WebSocket 连接内自动分段投喂并吞掉中间确认（默认 **10 段 ≈ 153k 字符**，最高可配 **24 段 ≈ 367k 字符**）；也支持切换 `truncate`（极速截断）或 `reject`（前置快速报错）。
+- **单账号自动 FIFO 排队与并发防撞车**
+  - 默认开启 **`SERIALIZE_PER_ACCOUNT=true`** 与 **`QUEUE_WAIT_SECONDS=120`**，同一账号内的重叠请求自动按顺序排队，配合 `workspace_turn_busy` 自动退避重试和 `contextlib.aclosing()` 即时关闭 WebSocket，避免并发打爆报错；多账号仍可并发轮询。
+- **后台模型映射（支持 `*` 兜底通配）**
+  - 管理面板「接入 / 设置」中可配置任意模型别名（如 `gpt-6.1-sol → free`、`gpt-6.1-terra → free`、或 `* → free` 兜底未知模型），持久化到 `data/model_aliases.json` 并自动露出到 `/v1/models`。
 - **多账号号池与免维护自愈**
   - 支持导入：自带浏览器扩展一键推送 / 原始 `Cookie` 头 / DevTools `Copy as cURL`（bash & cmd）/ **裸 `Value` token 值**（自动补全 `__Secure-freecode.session_token=`）/ Cookie-Editor JSON 数组
   - 并发校验导入与定时 `GET /api/auth/get-session` 滑动保活，自动吸收并持久化响应中的 `Set-Cookie`
-  - **账号与 API Key 并发上限均支持自定义，默认 `0`（无限并发 `∞`）**
   - 每账号自动复用 1 个常驻 `scratch` 项目并按请求重置子对话，避免撞 `DAILY_PROJECT_LIMIT` / `OWNER_PROJECT_LIMIT`
   - **自动存储清理与时长熔断**：`storage_fill >= AUTO_CLEAN_STORAGE_PERCENT`（默认 90%）或遇到 `UNSAVED_ACCOUNT_STORAGE` / `OWNER_PROJECT_LIMIT` 时，自动远程删除本服务创建的旧 `api-workspace` / `scratch` 临时项目（**不会碰用户自建的个人项目**）；云项目时长耗尽（`canStart: false`）时自动冷却到重置时间并切号
   - 账号级 HTTP / SOCKS5 代理隔离（规避 `vpn_blocked`），基于 `usedRatio` 与错误码自动轮询及失败切换
 - **开箱即用 Web 管理面板**
   - **顶栏一键下载** Chrome / Edge Cookie 获取扩展（`GET /admin/extension.zip`）
+  - **HTTP / HTTPS 全环境兼容复制按钮**（非 HTTPS `IP:端口` 部署自动回退 `textarea + execCommand`）
   - 账号池：搜索、状态筛选、单行一键启用/停用、测试结果弹窗、批量启用/禁用/保活/改并发/改代理/清冷却/**选中导出**/删除、**导出账号（JSON / TXT 与批量导入无缝互通）**、编辑弹窗内一键清理临时项目与重置项目
   - API Keys：创建/编辑名称与并发上限、默认脱敏显示防截图泄露、一键复制完整 Key
   - **在线对话**：免填 API Key（走管理面板登录态）、多轮气泡、流式/停止、思考过程折叠、`tool_calls` 可视化卡片、可选 System/Tools 抽屉
-  - 调用日志：搜索/筛选/点击查看详情/一键清空；接入页内置 Magpie / Codex CLI / cURL 一键复制片段
+  - 调用日志：搜索/筛选/点击查看详情/一键清空，以及隐私安全的请求结构诊断日志（仅记录 `tool_count` / `tool_types` 等字段名，不打印提示词或密钥）；接入页内置 **模型映射** 与 Magpie / Codex CLI / cURL 一键复制片段
 
 ---
 
@@ -171,7 +196,18 @@ python probe_live.py --model free
 
 ## 客户端接入
 
-### 1. Magpie（喜鹊）
+### 1. DeepSeek Harness（`dsh`，最佳工具调用推荐）
+
+打开 `dsh` Web UI → **Settings → Models → Add model provider** → 选择 **Custom model API**：
+
+- **Provider ID**：`freecode2api`（小写字母开头）
+- **Display Name**：`Freecode2API`
+- **API Protocol**：`openai-completions`（也兼容 Responses）
+- **Base URL**：`http://<host>:18710/v1`（必须带 `/v1`）
+- **API Key**：管理面板创建的 `sk-freecode-...`
+- **Models**：填 `free`、`gemini-neon`（开放时）或你在后台「模型映射」里自定义的别名
+
+### 2. Magpie（喜鹊）
 
 添加 **Custom Provider**（OpenAI 兼容）：
 - **Base URL**：`http://<host>:18710/v1`
@@ -180,7 +216,7 @@ python probe_live.py --model free
 
 Magpie 会自动把本服务的 `/v1/chat/completions` 翻译为 Anthropic `/v1/messages`、OpenAI `/v1/responses` 等协议。
 
-### 2. Codex CLI 直连（`~/.codex/config.toml`）
+### 3. Codex CLI 直连（`~/.codex/config.toml`）
 
 ```toml
 model = "free"
@@ -193,7 +229,9 @@ wire_api = "responses"
 env_key = "FREECODE_API_KEY"
 ```
 
-### 3. OpenAI 兼容 cURL
+> 提醒：新版 Codex 对自定义模型 slug（如 `free`）可能需要在 `model_catalog_json`（`models.json`）中显式声明 `"supports_tools": true` 与 `"shell_type": "shell_command"`；若经过第三方中转面板，请确认转发到本服务时未剥离 `tools`（可在容器日志 `REQ /v1/...` 中查看 `raw_tools` 数量）。
+
+### 4. OpenAI 兼容 cURL
 
 ```bash
 curl http://127.0.0.1:18710/v1/chat/completions \
@@ -231,6 +269,11 @@ curl http://127.0.0.1:18710/v1/chat/completions \
 | `DEFAULT_PROXY` | 空 | 新导入账号默认代理（`http://` 或 `socks5://`） |
 | `SESSION_WARN_HOURS` | `72` | 距会话过期少于该小时数时在面板高亮告警 |
 | `AUTO_CLEAN_STORAGE_PERCENT` | `90` | `storage_fill` 达到阈值时自动删除本服务创建的旧临时项目（`0` 关闭） |
+| `LONG_PROMPT_MODE` | `chunk` | 超 16k 字符处理模式：`chunk`（无损分片）/ `truncate`（极速截断）/ `reject`（快速报错） |
+| `MAX_PROMPT_CHARS` | `15500` | 单段请求字符安全上限（低于上游 16,000 硬限） |
+| `MAX_PROMPT_CHUNKS` | `10` | `chunk` 模式最多分片数（1~24；默认 10 段 ≈ 153k 字符） |
+| `SERIALIZE_PER_ACCOUNT` | `true` | 是否按账号 FIFO 串行排队（推荐开启，避免同号并发报 `workspace_turn_busy`） |
+| `QUEUE_WAIT_SECONDS` | `120` | 账号并发槽位全满时的最长排队等待时间（秒） |
 
 ---
 
@@ -240,10 +283,10 @@ curl http://127.0.0.1:18710/v1/chat/completions \
   `freecode.sh` 使用 Better Auth Cookie 会话（默认 30 天）。本服务会定时调用 `GET /api/auth/get-session` 并自动吸收回写 `Set-Cookie`（若服务端开启滑动续期即可持续延期）。由于登录接口受 Cloudflare Turnstile 等保护，不支持纯 HTTP 静默重登；遇硬过期时用扩展点一下重新导入即可。
 - **Q：需要手动点「重置项目」或回网页清理存储吗？**
   **不需要。** 系统会为每个账号自动创建并复用 1 个常驻 `scratch` 项目；达到 `AUTO_CLEAN_STORAGE_PERCENT` 阈值或撞存储/项目上限时会自动远程清理旧的 `api-workspace` / `scratch` 临时项目（不动用户个人项目）；云项目每日时长（480 分钟）耗尽也会自动冷却等待重置。
-- **Q：并发默认多少？**
-  账号与 API Key 均默认 `0`（无限并发 `∞`），可随时在编辑弹窗或批量操作栏修改。注意上游若对单账号限并发，触发 `model_account_concurrency_limited` 时会自动冷却并切换其他账号。
+- **Q：并发默认多少？会不会打爆报错？**
+  账号与 API Key 并发上限默认 `0`（不额外截断），且网关默认开启 **`SERIALIZE_PER_ACCOUNT=true`** 按单账号 FIFO 排队串行，配合 `QUEUE_WAIT_SECONDS=120` 等待和 `workspace_turn_busy` 自动退避重试，避免单号并发撞车；多账号会自动轮询并行。
 - **Q：工具调用效果和耗时如何？**
-  Prompt 级桥接不如官方原生 Function Calling 稳定，每轮工具调用约 20~30s，适合公开测试仓库的小任务与脚本；超大文件写入或复杂并发工具调用偶发格式误差属正常边界。
+  经 **`<<<RELAY>>>`** 纯文本协议桥接后，在 **DeepSeek Harness（`dsh`）** 中已实测 **35 个工具全量透传、单轮多工具并发、本地文件读写** 跑通。短对话约 4~7s；带长上下文分片的工具轮次约 15~45s（取决于模型和分片数，`free` 稳、`gemini-neon` 快）。适合公开测试仓库的小任务与脚本。
 - **Q：能不能直接暴露公网？**
   Docker Compose 和示例命令默认只监听 `127.0.0.1`。如确需外网访问，请务必配合 HTTPS 反向代理、强 `ADMIN_PASSWORD`、`ADMIN_COOKIE_SECURE=true` 以及 API Key 鉴权。
 
