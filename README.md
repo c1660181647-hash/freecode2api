@@ -5,6 +5,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Python 3.12+](https://img.shields.io/badge/Python-3.12%2B-3776ab.svg)](./requirements.txt)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.115%2B-009688.svg)](https://fastapi.tiangolo.com)
+[![LINUX DO](https://img.shields.io/badge/Community-LINUX%20DO-ffb000.svg)](https://linux.do/)
 
 > **重要提醒**：本项目仅供个人学习与技术研究使用，与 `freecode.sh` / Freecode Inc. 无关。`freecode.sh` 条款包含 *standing content license*（可能收集提示词、工具输出与源码上下文用于训练及广告匹配），**切勿将私有代码、公司仓库或密钥路由到本服务**。完整条款见下方[免责声明](#免责声明)。
 
@@ -329,3 +330,4 @@ curl http://127.0.0.1:18710/v1/chat/completions \
 
 - 开源协议：[MIT License](./LICENSE)
 - 第三方组件许可证清单：[NOTICE](./NOTICE)
+- 社区交流：[LINUX DO](https://linux.do/)（感谢社区的分享与交流，欢迎前往讨论反馈）
