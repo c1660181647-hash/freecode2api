@@ -29,6 +29,32 @@
 
 ---
 
+## 界面预览
+
+> 以下截图均使用脱敏演示数据生成，不含任何真实账号、密钥或服务器信息。
+
+**账号池总览**（多账号状态、会话倒计时、日额度进度条、云时长/存储、批量操作与导入导出）
+
+![账号池总览](./docs/images/accounts.png)
+
+**调用日志**（模型映射追踪、`free` / `gemini-neon` / `muse-ember`、工具调用数 `✓ (1)` / `✓ (2)` 与真实 Token 消耗）
+
+![调用日志](./docs/images/logs.png)
+
+**接入配置与模型映射**（快速复制 Magpie / Codex CLI / cURL 片段、可视化配置精确映射与 `*` 兜底通配）
+
+![接入配置与模型映射](./docs/images/settings.png)
+
+**API Keys 管理**（默认脱敏防截图泄露、一键复制完整值、独立并发上限与 Token 统计）
+
+![API Keys 管理](./docs/images/keys.png)
+
+**Chrome / Edge Cookie 获取插件**（一键复制或直推账号池，支持面板密码 / `ADMIN_KEY` 登录态缓存）
+
+<img src="./docs/images/extension.png" alt="Chrome Cookie 获取插件" width="340" />
+
+---
+
 ## 核心特性
 
 - **双协议 OpenAI 兼容**
