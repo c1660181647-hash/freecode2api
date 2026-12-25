@@ -398,6 +398,25 @@ class AccountPool:
         )
         return rotated
 
+    def has_busy_eligible_account(self, exclude_ids: set[str] | None = None) -> bool:
+        """True if at least one healthy account exists and is only waiting on concurrency slots."""
+        now = time.time()
+        excluded = exclude_ids or set()
+        for acc in self._accounts.values():
+            if not acc.enabled or acc.id in excluded or not acc.cookies:
+                continue
+            if acc.cooldown_until > now:
+                continue
+            if acc.session_expires_at is not None and acc.session_expires_at <= now:
+                continue
+            if acc.daily_resets_at is not None and acc.daily_resets_at <= now:
+                acc.daily_used_ratio = 0.0
+            elif acc.daily_used_ratio is not None and acc.daily_used_ratio >= 0.999:
+                continue
+            if acc.max_concurrency > 0 and self._active_slots.get(acc.id, 0) >= acc.max_concurrency:
+                return True
+        return False
+
     @asynccontextmanager
     async def acquire_slot(self, account: Account):
         self._active_slots[account.id] += 1

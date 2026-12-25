@@ -64,6 +64,8 @@ class Settings:
     max_prompt_chars: int
     long_prompt_mode: str
     max_prompt_chunks: int
+    serialize_per_account: bool
+    queue_wait_seconds: int
     user_agent: str = (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
         "AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -117,7 +119,9 @@ class Settings:
             auto_clean_storage_percent=max(0, min(100, int(os.getenv("AUTO_CLEAN_STORAGE_PERCENT", "90")))),
             max_prompt_chars=max(1000, min(15900, int(os.getenv("MAX_PROMPT_CHARS", "15500")))),
             long_prompt_mode=long_prompt_mode,
-            max_prompt_chunks=max(1, min(12, int(os.getenv("MAX_PROMPT_CHUNKS", "6")))),
+            max_prompt_chunks=max(1, min(24, int(os.getenv("MAX_PROMPT_CHUNKS", "10")))),
+            serialize_per_account=_parse_bool(os.getenv("SERIALIZE_PER_ACCOUNT"), True),
+            queue_wait_seconds=max(0, min(600, int(os.getenv("QUEUE_WAIT_SECONDS", "120")))),
         )
 
 

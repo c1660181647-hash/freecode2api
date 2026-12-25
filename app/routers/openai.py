@@ -147,6 +147,13 @@ async def execute_completion_events(
         fallback_from: str | None = None
         total_tool_calls = 0
 
+        queue_deadline = time.monotonic() + float(settings.queue_wait_seconds)
+        busy_codes = {
+            "workspace_turn_busy",
+            "model_account_concurrency_limited",
+            "local_chat_busy",
+            "turn_running_in_other_chat",
+        }
         for _ in range(max_attempts):
             if preferred_account_id:
                 acc = pool.get_account(preferred_account_id)
@@ -158,6 +165,11 @@ async def execute_completion_events(
                 account = acc
             else:
                 candidates = pool.pick_candidates(exclude_ids=tried)
+                while not candidates and settings.queue_wait_seconds > 0 and time.monotonic() < queue_deadline:
+                    if not pool.has_busy_eligible_account(exclude_ids=tried):
+                        break
+                    await asyncio.sleep(0.25)
+                    candidates = pool.pick_candidates(exclude_ids=tried)
                 if not candidates:
                     if last_err is None:
                         last_err = FreecodeError(
@@ -169,46 +181,64 @@ async def execute_completion_events(
                 account = candidates[0]
 
             tried.add(account.id)
-            parser = ToolCallStreamParser(enabled=tools_enabled, alias_to_orig=alias_to_orig)
-            tool_idx = 0
             finish_reason = "stop"
+            busy_retry_done = False
 
             try:
                 async with contextlib.AsyncExitStack() as stack:
                     await stack.enter_async_context(pool.acquire_slot(account))
-                    # Serialize per account when concurrency=1 or chats are not reset per request
-                    if account.max_concurrency == 1 or not settings.reset_chat_per_request:
+                    # Serialize turns per account by default so overlapping requests queue cleanly
+                    # instead of triggering upstream 409 workspace_turn_busy on the warm project.
+                    if settings.serialize_per_account or account.max_concurrency == 1 or not settings.reset_chat_per_request:
                         await stack.enter_async_context(pool.get_lock(account.id))
-                    async for ev in freecode_client.stream_turn(
-                        account,
-                        text=prompt_text,
-                        funded_model=upstream_model,
-                        files=files,
-                    ):
-                        if ev.kind == "fallback":
-                            fallback_from = ev.fallback_from
-                            continue
-                        if ev.kind == "usage":
-                            usage_raw = ev.usage
-                            continue
-                        if ev.kind == "reasoning" and ev.text:
-                            emitted_any = True
-                            yield {"type": "reasoning", "text": ev.text}
-                            continue
-                        if ev.kind == "text" and ev.text:
-                            out_text, tool_calls = parser.feed(ev.text)
-                            if out_text:
-                                emitted_any = True
-                                yield {"type": "text", "text": out_text}
-                            for tc in tool_calls:
-                                emitted_any = True
-                                total_tool_calls += 1
-                                yield {"type": "tool_call", "index": tool_idx, "tool_call": tc}
-                                tool_idx += 1
-                            continue
-                        if ev.kind == "done":
-                            finish_reason = ev.finish_reason or "stop"
+                    for busy_attempt in range(4):
+                        parser = ToolCallStreamParser(enabled=tools_enabled, alias_to_orig=alias_to_orig)
+                        tool_idx = 0
+                        finish_reason = "stop"
+                        try:
+                            async with contextlib.aclosing(
+                                freecode_client.stream_turn(
+                                    account,
+                                    text=prompt_text,
+                                    funded_model=upstream_model,
+                                    files=files,
+                                )
+                            ) as stream_iter:
+                                async for ev in stream_iter:
+                                    if ev.kind == "fallback":
+                                        fallback_from = ev.fallback_from
+                                        continue
+                                    if ev.kind == "usage":
+                                        usage_raw = ev.usage
+                                        continue
+                                    if ev.kind == "reasoning" and ev.text:
+                                        emitted_any = True
+                                        yield {"type": "reasoning", "text": ev.text}
+                                        continue
+                                    if ev.kind == "text" and ev.text:
+                                        out_text, tool_calls = parser.feed(ev.text)
+                                        if out_text:
+                                            emitted_any = True
+                                            yield {"type": "text", "text": out_text}
+                                        for tc in tool_calls:
+                                            emitted_any = True
+                                            total_tool_calls += 1
+                                            yield {"type": "tool_call", "index": tool_idx, "tool_call": tc}
+                                            tool_idx += 1
+                                        continue
+                                    if ev.kind == "done":
+                                        finish_reason = ev.finish_reason or "stop"
+                                        break
+                            busy_retry_done = True
                             break
+                        except FreecodeError as exc:
+                            if exc.code in busy_codes and not emitted_any and busy_attempt < 3:
+                                await asyncio.sleep(2.5 * (busy_attempt + 1))
+                                continue
+                            raise
+
+                if not busy_retry_done:
+                    continue
 
                 tail_text, tail_calls = parser.finalize()
                 if tail_text:

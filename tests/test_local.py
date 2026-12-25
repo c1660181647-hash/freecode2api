@@ -615,7 +615,7 @@ class TestLongPromptAndErrors(unittest.TestCase):
         async def run():
             with patch.object(fc, "_prepare_conversation", new_callable=AsyncMock) as prep:
                 with self.assertRaises(FreecodeError) as ctx:
-                    async for _ in fc.stream_turn(acc, text="a" * 120000, funded_model="free"):
+                    async for _ in fc.stream_turn(acc, text="a" * 200000, funded_model="free"):
                         pass
                 self.assertEqual(ctx.exception.code, "prompt_too_long")
                 self.assertEqual(ctx.exception.status, 400)
@@ -764,6 +764,55 @@ class TestCodexAndLegacyToolFormats(unittest.TestCase):
 
         # Cleanup so other tests stay isolated
         asyncio.run(store.set_model_aliases({}))
+
+    def test_serialize_per_account_queue_and_busy_retry(self):
+        from unittest.mock import patch
+        from app.freecode_client import FreecodeError, StreamEvent, freecode_client
+        from app.routers.openai import execute_completion_events
+
+        acc = asyncio.run(pool.add_or_update(cookies={"__Secure-freecode.session_token": "tok_q"}, label="q", user_id="u_q", max_concurrency=0))
+        events_order = []
+        active = 0
+        max_active = 0
+        first_busy = {"done": False}
+
+        async def fake_stream(account, **kwargs):
+            nonlocal active, max_active
+            if account.id == acc.id and not first_busy["done"]:
+                first_busy["done"] = True
+                raise FreecodeError("workspace_turn_busy", "A change is still running", status=409, retryable=True, cooldown_seconds=10.0)
+            active += 1
+            max_active = max(max_active, active)
+            events_order.append("start")
+            try:
+                await asyncio.sleep(0.05)
+                yield StreamEvent(kind="text", text="ok")
+                yield StreamEvent(kind="done", finish_reason="stop")
+            finally:
+                events_order.append("end")
+                active -= 1
+
+        async def drain():
+            out = []
+            async for ev in execute_completion_events(
+                model="free",
+                messages=[{"role": "user", "content": "hi"}],
+                stream=False,
+                preferred_account_id=acc.id,
+            ):
+                out.append(ev)
+            return out
+
+        async def run():
+            with patch.object(freecode_client, "stream_turn", side_effect=fake_stream), patch("app.routers.openai.asyncio.sleep", return_value=None):
+                r1, r2 = await asyncio.gather(drain(), drain())
+            return r1, r2
+
+        r1, r2 = asyncio.run(run())
+        self.assertEqual(max_active, 1)
+        self.assertTrue(any(e["type"] == "done" for e in r1))
+        self.assertTrue(any(e["type"] == "done" for e in r2))
+        self.assertEqual(events_order, ["start", "end", "start", "end"])
 
 
 if __name__ == "__main__":
