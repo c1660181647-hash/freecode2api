@@ -79,6 +79,18 @@ def _format_tools_instruction(
             if desc:
                 item_obj["description"] = desc
             compact_tools.append(item_obj)
+        elif t.get("type") in ("local_shell", "shell"):
+            ttype = str(t.get("type"))
+            orig_name = str(t.get("name") or ttype).strip()
+            alias = _make_tool_alias(orig_name, used_aliases)
+            orig_to_alias[orig_name] = alias
+            alias_to_orig[alias] = orig_name
+            params = (
+                {"type": "object", "properties": {"command": {"type": "array", "items": {"type": "string"}}}, "required": ["command"]}
+                if ttype == "local_shell"
+                else {"type": "object", "properties": {"commands": {"type": "array", "items": {"type": "string"}}}, "required": ["commands"]}
+            )
+            compact_tools.append({"name": alias, "description": str(t.get("description") or f"Run {ttype} on the user's computer."), "parameters": params})
         elif "name" in t:
             orig_name = str(t.get("name") or "").strip()
             if not orig_name:
@@ -86,9 +98,12 @@ def _format_tools_instruction(
             alias = _make_tool_alias(orig_name, used_aliases)
             orig_to_alias[orig_name] = alias
             alias_to_orig[alias] = orig_name
-            item = dict(t)
-            item["name"] = alias
-            compact_tools.append(item)
+            if t.get("type") == "custom":
+                compact_tools.append({"name": alias, "description": str(t.get("description") or ""), "parameters": {"type": "object", "properties": {"input": {"type": "string"}}, "required": ["input"]}})
+            else:
+                item = dict(t)
+                item["name"] = alias
+                compact_tools.append(item)
 
     choice_note = "Call an external host function only when needed; otherwise reply directly in normal text."
     if tool_choice == "required":
@@ -217,7 +232,7 @@ def build_prompt_payload(
 
     if tools_enabled:
         sections.append(
-            "Reminder: Do NOT invoke any internal sandbox tool or inspect /workspace. "
+            "Reminder: Do NOT invoke any internal sandbox tool, inspect /workspace, or recommend installing freecode-desktop. "
             "If you need to read/write files or run commands on the user's computer, output ONLY <tool_call>{...}</tool_call> tags as plain text using the host_fn_* names above."
         )
 

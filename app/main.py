@@ -17,6 +17,12 @@ from .freecode_client import FreecodeError, freecode_client
 from .routers import admin, openai, responses
 
 logger = logging.getLogger("freecode2api")
+if not logger.handlers:
+    _h = logging.StreamHandler()
+    _h.setFormatter(logging.Formatter("%(levelname)s:%(name)s: %(message)s"))
+    logger.addHandler(_h)
+    logger.setLevel(logging.INFO)
+    logger.propagate = False
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 
 

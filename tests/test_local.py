@@ -620,5 +620,106 @@ class TestLongPromptAndErrors(unittest.TestCase):
         asyncio.run(run())
 
 
+class TestCodexAndLegacyToolFormats(unittest.TestCase):
+    def setUp(self):
+        from fastapi.testclient import TestClient
+        from app.main import app
+        self.client = TestClient(app)
+
+    def test_responses_custom_local_shell_and_shell_tools_roundtrip(self):
+        from unittest.mock import patch
+        from app.freecode_client import StreamEvent, freecode_client
+        from app.routers.responses import convert_responses_input_to_messages
+
+        msgs = convert_responses_input_to_messages(
+            [
+                {"role": "user", "content": "patch it"},
+                {"type": "custom_tool_call", "call_id": "c1", "name": "apply_patch", "input": "*** Begin Patch\n*** End Patch"},
+                {"type": "custom_tool_call_output", "call_id": "c1", "output": "patched"},
+                {"type": "local_shell_call", "call_id": "c2", "action": {"type": "exec", "command": ["cat", "a.txt"]}},
+                {"type": "local_shell_call_output", "call_id": "c2", "output": "hello"},
+                {"type": "shell_call", "call_id": "c3", "action": {"commands": ["ls"]}},
+                {"type": "shell_call_output", "call_id": "c3", "output": "a.txt"},
+            ],
+            "Be concise.",
+        )
+        roles = [m["role"] for m in msgs]
+        self.assertEqual(roles, ["system", "user", "assistant", "tool", "assistant", "tool", "assistant", "tool"])
+
+        acc = asyncio.run(pool.add_or_update(cookies={"__Secure-freecode.session_token": "tok_cx"}, label="cx", user_id="u_cx"))
+        captured = []
+
+        async def fake_stream(*args, **kwargs):
+            captured.append(kwargs.get("text", ""))
+            yield StreamEvent(
+                kind="text",
+                text='<tool_call>{"name":"host_fn_apply_patch","arguments":{"input":"*** Begin Patch\\n*** End Patch"}}</tool_call>'
+                '<tool_call>{"name":"host_fn_local_shell","arguments":{"command":["cat","manifest.json"]}}</tool_call>',
+            )
+            yield StreamEvent(kind="done", finish_reason="stop")
+
+        with patch.object(freecode_client, "stream_turn", side_effect=fake_stream):
+            r = self.client.post(
+                "/v1/responses",
+                headers={"Authorization": "Bearer sk-test-env-key"},
+                json={
+                    "model": "free",
+                    "input": "read manifest.json",
+                    "tools": [
+                        {"type": "custom", "name": "apply_patch", "description": "Apply patch"},
+                        {"type": "local_shell"},
+                    ],
+                },
+            )
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertIn("freecode-desktop", captured[0])
+        out = r.json()["output"]
+        self.assertEqual([x["type"] for x in out], ["custom_tool_call", "local_shell_call"])
+        self.assertEqual(out[0]["name"], "apply_patch")
+        self.assertIn("Begin Patch", out[0]["input"])
+        self.assertEqual(out[1]["action"]["command"], ["cat", "manifest.json"])
+
+        # Streaming mode emits custom_tool_call_input events
+        with patch.object(freecode_client, "stream_turn", side_effect=fake_stream):
+            rs = self.client.post(
+                "/v1/responses",
+                headers={"Authorization": "Bearer sk-test-env-key"},
+                json={
+                    "model": "free",
+                    "stream": True,
+                    "input": "read manifest.json",
+                    "tools": [{"type": "custom", "name": "apply_patch"}, {"type": "local_shell"}],
+                },
+            )
+        self.assertEqual(rs.status_code, 200)
+        self.assertIn("response.custom_tool_call_input.done", rs.text)
+        self.assertIn('"type": "local_shell_call"', rs.text)
+
+    def test_chat_completions_legacy_functions(self):
+        from unittest.mock import patch
+        from app.freecode_client import StreamEvent, freecode_client
+
+        asyncio.run(pool.add_or_update(cookies={"__Secure-freecode.session_token": "tok_lg"}, label="lg", user_id="u_lg"))
+
+        async def fake_stream(*args, **kwargs):
+            yield StreamEvent(kind="text", text='<tool_call>{"name":"host_fn_read_file","arguments":{"path":"manifest.json"}}</tool_call>')
+            yield StreamEvent(kind="done", finish_reason="stop")
+
+        with patch.object(freecode_client, "stream_turn", side_effect=fake_stream):
+            r = self.client.post(
+                "/v1/chat/completions",
+                headers={"Authorization": "Bearer sk-test-env-key"},
+                json={
+                    "model": "free",
+                    "messages": [{"role": "user", "content": "read manifest.json"}],
+                    "functions": [{"name": "read_file", "description": "Read a file", "parameters": {"type": "object", "properties": {"path": {"type": "string"}}}}],
+                    "function_call": {"name": "read_file"},
+                },
+            )
+        self.assertEqual(r.status_code, 200, r.text)
+        msg = r.json()["choices"][0]["message"]
+        self.assertEqual(msg["tool_calls"][0]["function"]["name"], "read_file")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

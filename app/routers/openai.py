@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import logging
 import secrets
 import time
 from typing import Any, AsyncIterator
@@ -18,6 +19,7 @@ from ..freecode_client import FreecodeError, freecode_client
 from ..prompt_bridge import ToolCallStreamParser, build_prompt_payload
 from ..store import store
 
+logger = logging.getLogger("freecode2api.openai")
 router = APIRouter(prefix="/v1", tags=["openai"])
 
 _MODEL_ALIASES: dict[str, str] = {
@@ -38,6 +40,8 @@ class ChatCompletionRequest(BaseModel):
     stream: bool = False
     tools: list[dict[str, Any]] | None = None
     tool_choice: Any = None
+    functions: list[dict[str, Any]] | None = None
+    function_call: Any = None
     temperature: float | None = None
     max_tokens: int | None = None
     stream_options: dict[str, Any] | None = None
@@ -555,19 +559,42 @@ async def chat_completions(
 ):
     if not req.messages:
         raise HTTPException(status_code=400, detail="messages cannot be empty")
+    tools = req.tools
+    tool_choice = req.tool_choice
+    if not tools and req.functions:
+        tools = [
+            {"type": "function", "function": fn}
+            for fn in req.functions
+            if isinstance(fn, dict) and fn.get("name")
+        ] or None
+        if isinstance(req.function_call, dict) and req.function_call.get("name"):
+            tool_choice = {"type": "function", "function": {"name": req.function_call["name"]}}
+        elif req.function_call in ("none", "auto"):
+            tool_choice = req.function_call
+    tool_types = [str(t.get("type") or "?") for t in (tools or []) if isinstance(t, dict)]
+    logger.info(
+        "REQ /v1/chat/completions model=%s stream=%s msg_count=%d tool_count=%d legacy_functions=%d tool_types=%s extra_keys=%s",
+        req.model,
+        req.stream,
+        len(req.messages),
+        len(tools or []),
+        len(req.functions or []),
+        tool_types[:12],
+        sorted((req.model_extra or {}).keys())[:12],
+    )
     if req.stream:
         return make_chat_sse_response(
             model=req.model,
             messages=req.messages,
-            tools=req.tools,
-            tool_choice=req.tool_choice,
+            tools=tools,
+            tool_choice=tool_choice,
             stream_options=req.stream_options,
             api_key_id=api_key_id,
         )
     return await collect_chat_completion(
         model=req.model,
         messages=req.messages,
-        tools=req.tools,
-        tool_choice=req.tool_choice,
+        tools=tools,
+        tool_choice=tool_choice,
         api_key_id=api_key_id,
     )
