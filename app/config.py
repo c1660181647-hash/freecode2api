@@ -116,7 +116,7 @@ class Settings:
             freecode_auth_base=os.getenv("FREECODE_AUTH_BASE", "https://auth.freecode.sh").strip().rstrip("/"),
             freecode_api_base=os.getenv("FREECODE_API_BASE", "https://api.freecode.sh").strip().rstrip("/"),
             desktop_client_id=os.getenv("DESKTOP_CLIENT_ID", "freecode-cli").strip() or "freecode-cli",
-            desktop_client_version=os.getenv("DESKTOP_CLIENT_VERSION", "1.0.34.60").strip() or "1.0.34.60",
+            desktop_client_version=os.getenv("DESKTOP_CLIENT_VERSION", "0.1.0-rc.2035").strip() or "0.1.0-rc.2035",
             desktop_platform=os.getenv("DESKTOP_PLATFORM", "win32").strip() or "win32",
             desktop_arch=os.getenv("DESKTOP_ARCH", "x64").strip() or "x64",
             desktop_timezone=os.getenv("DESKTOP_TIMEZONE", "Asia/Shanghai").strip() or "Asia/Shanghai",
