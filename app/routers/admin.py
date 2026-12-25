@@ -597,6 +597,46 @@ async def refresh_models(_: str = Depends(require_admin_auth)) -> dict[str, Any]
     raise HTTPException(status_code=502, detail=last_err or "Failed to refresh models")
 
 
+class ModelAliasItem(BaseModel):
+    source: str
+    target: str
+
+
+class UpdateModelAliasesRequest(BaseModel):
+    aliases: dict[str, str] | None = None
+    items: list[ModelAliasItem] | None = None
+
+
+@router.get("/model-aliases")
+async def get_model_aliases(_: str = Depends(require_admin_auth)) -> dict[str, Any]:
+    aliases = store.get_model_aliases()
+    return {
+        "aliases": aliases,
+        "items": [{"source": k, "target": v} for k, v in aliases.items()],
+        "upstream_models": [str(m.get("id") or "") for m in freecode_client.get_cached_models() if m.get("id")],
+    }
+
+
+@router.put("/model-aliases")
+async def put_model_aliases(req: UpdateModelAliasesRequest, _: str = Depends(require_admin_auth)) -> dict[str, Any]:
+    merged: dict[str, str] = {}
+    if req.aliases:
+        merged.update(req.aliases)
+    if req.items:
+        for item in req.items:
+            if item.source.strip() and item.target.strip():
+                merged[item.source.strip()] = item.target.strip()
+    try:
+        saved = await store.set_model_aliases(merged)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {
+        "ok": True,
+        "aliases": saved,
+        "items": [{"source": k, "target": v} for k, v in saved.items()],
+    }
+
+
 @router.get("/keys")
 async def list_keys(_: str = Depends(require_admin_auth)) -> dict[str, Any]:
     return {

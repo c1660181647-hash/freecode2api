@@ -63,9 +63,11 @@ class PlatformStore:
         self.keys_path = os.path.join(data_dir, "api_keys.json")
         self.logs_path = os.path.join(data_dir, "usage_logs.json")
         self.admin_auth_path = os.path.join(data_dir, "admin_auth.json")
+        self.aliases_path = os.path.join(data_dir, "model_aliases.json")
         self._keys: dict[str, ApiKeyRecord] = {}
         self._logs: list[UsageEvent] = []
         self._admin_auth: dict[str, str] | None = None
+        self._model_aliases: dict[str, str] = {}
         self._active_key_slots: dict[str, int] = defaultdict(int)
         self._lock = asyncio.Lock()
         os.makedirs(self.data_dir, exist_ok=True)
@@ -84,6 +86,15 @@ class PlatformStore:
         if os.path.exists(self.admin_auth_path):
             with open(self.admin_auth_path, "r", encoding="utf-8") as f:
                 self._admin_auth = json.load(f)
+        if os.path.exists(self.aliases_path):
+            with open(self.aliases_path, "r", encoding="utf-8") as f:
+                raw = json.load(f)
+                if isinstance(raw, dict):
+                    self._model_aliases = {
+                        str(k).strip().lower(): str(v).strip()
+                        for k, v in raw.items()
+                        if str(k).strip() and str(v).strip()
+                    }
 
     def _atomic_write(self, path: str, data: Any) -> None:
         tmp = f"{path}.{os.getpid()}.tmp"
@@ -287,6 +298,31 @@ class PlatformStore:
             rec.last_used_at = now
             await self._save_keys()
         await self._save_logs()
+
+
+    def get_model_aliases(self) -> dict[str, str]:
+        return dict(self._model_aliases)
+
+    async def set_model_aliases(self, aliases: dict[str, str]) -> dict[str, str]:
+        cleaned: dict[str, str] = {}
+        for k, v in aliases.items():
+            src = str(k).strip().lower()
+            if src.startswith("freecode/"):
+                src = src[len("freecode/") :].strip()
+            tgt = str(v).strip()
+            if tgt.lower().startswith("freecode/"):
+                tgt = tgt[len("freecode/") :].strip()
+            if not src or not tgt:
+                continue
+            if len(src) > 128 or len(tgt) > 128:
+                raise ValueError("模型名长度不能超过 128 字符")
+            cleaned[src] = tgt
+        if len(cleaned) > 200:
+            raise ValueError("最多支持 200 条模型映射")
+        async with self._lock:
+            self._model_aliases = cleaned
+            self._atomic_write(self.aliases_path, self._model_aliases)
+        return dict(self._model_aliases)
 
 
 store = PlatformStore(settings.data_dir)

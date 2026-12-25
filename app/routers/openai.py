@@ -55,6 +55,9 @@ def resolve_model_id(requested: str) -> str:
     if low.startswith("freecode/"):
         low = low[len("freecode/") :]
         req = req[len("freecode/") :]
+    custom_aliases = store.get_model_aliases()
+    if low in custom_aliases:
+        return custom_aliases[low]
     if low in _MODEL_ALIASES:
         return _MODEL_ALIASES[low]
     for m in freecode_client.get_cached_models():
@@ -62,6 +65,8 @@ def resolve_model_id(requested: str) -> str:
         mlabel = str(m.get("label") or "")
         if low == mid.lower() or low == mlabel.lower():
             return mid
+    if "*" in custom_aliases:
+        return custom_aliases["*"]
     return req
 
 
@@ -516,10 +521,12 @@ async def list_models(_: str | None = Depends(require_api_key)) -> dict[str, Any
     default_id = freecode_client.get_default_model_id()
     now = int(time.time())
     data: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
     for m in models:
         mid = str(m.get("id") or "")
         if not mid:
             continue
+        seen_ids.add(mid.lower())
         data.append(
             {
                 "id": mid,
@@ -530,6 +537,21 @@ async def list_models(_: str | None = Depends(require_api_key)) -> dict[str, Any
                 "default": mid == default_id,
             }
         )
+    for src, tgt in store.get_model_aliases().items():
+        if src == "*" or src in seen_ids:
+            continue
+        seen_ids.add(src)
+        data.append(
+            {
+                "id": src,
+                "object": "model",
+                "created": now,
+                "owned_by": "freecode-alias",
+                "label": f"{src} → {tgt}",
+                "default": False,
+                "mapped_to": tgt,
+            }
+        )
     return {"object": "list", "data": data}
 
 
@@ -538,6 +560,20 @@ async def get_model(model_id: str, _: str | None = Depends(require_api_key)) -> 
     resolved = resolve_model_id(model_id)
     default_id = freecode_client.get_default_model_id()
     now = int(time.time())
+    aliases = store.get_model_aliases()
+    low = model_id.strip().lower()
+    if low.startswith("freecode/"):
+        low = low[len("freecode/") :]
+    if low in aliases and low != "*":
+        return {
+            "id": low,
+            "object": "model",
+            "created": now,
+            "owned_by": "freecode-alias",
+            "label": f"{low} → {aliases[low]}",
+            "default": False,
+            "mapped_to": aliases[low],
+        }
     for m in freecode_client.get_cached_models():
         mid = str(m.get("id") or "")
         if mid and mid.lower() in (model_id.lower(), resolved.lower()):

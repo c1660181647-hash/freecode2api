@@ -406,6 +406,21 @@
       <div>
         <div class="card">
           <div class="card-head">
+            <h2>模型映射（兼容任意模型名）</h2>
+            <div class="row" style="gap:4px">
+              <button class="sm" onclick="addAliasRow('', 'free')">+ 添加</button>
+              <button class="sm ghost" onclick="addWildcardAlias()">快捷 * → free</button>
+              <button class="sm primary" onclick="saveModelAliases()">保存映射</button>
+            </div>
+          </div>
+          <div class="hint" style="margin-bottom:10px;line-height:1.55;">
+            将客户端传入的模型名（如 <code>gpt-6.1-terra</code>、<code>6.1-sol</code>、<code>gpt-5.4</code>）自动转发到上游实际模型（如 <code>free</code>、<code>muse-ember</code>）。源模型填 <code>*</code> 可作为兜底映射所有未知模型名。非 <code>*</code> 映射会自动出现在 <code>/v1/models</code> 中。
+          </div>
+          <div id="aliasRows" style="display:flex;flex-direction:column;gap:8px;"></div>
+          <datalist id="upstreamModelList"></datalist>
+        </div>
+        <div class="card">
+          <div class="card-head">
             <h2>Cookie 获取插件</h2>
             <a href="/admin/extension.zip"><button class="sm primary">⬇ 下载扩展 (.zip)</button></a>
           </div>
@@ -662,7 +677,7 @@ function switchTab(name) {
   ["accounts", "keys", "playground", "logs", "settings"].forEach(t => $("tab-" + t).classList.toggle("hidden", t !== name));
   if (name === "logs") loadLogs();
   if (name === "keys") loadKeys();
-  if (name === "settings") { renderSysInfo(); showSnippet(currentSnippet); }
+  if (name === "settings") { renderSysInfo(); showSnippet(currentSnippet); loadModelAliases(); }
 }
 
 function openImportModal(batch) {
@@ -685,6 +700,7 @@ async function refreshAll(silent = false) {
     cachedKeys = keys.items || [];
     renderKeys(cachedKeys, keys.has_env_api_key);
     renderSysInfo();
+    loadModelAliases();
     showSnippet(currentSnippet);
   } catch (e) {
     if (!silent && e.message !== "请先登录") toast(e.message, "err");
@@ -1349,6 +1365,67 @@ $("pgInput").addEventListener("keydown", (e) => {
 });
 
 // SETTINGS
+let aliasRowsState = [];
+async function loadModelAliases() {
+  try {
+    const r = await api("/admin/model-aliases");
+    aliasRowsState = (r.items || []).map(x => ({ source: x.source, target: x.target }));
+    const dl = $("upstreamModelList");
+    if (dl) {
+      const ids = Array.from(new Set([...(r.upstream_models || []), "free", "muse-ember"]));
+      dl.innerHTML = ids.map(id => `<option value="${esc(id)}"></option>`).join("");
+    }
+    renderAliasRows();
+  } catch (e) {
+    if ($("aliasRows")) $("aliasRows").innerHTML = `<div class="hint" style="color:var(--err)">加载失败: ${esc(e.message)}</div>`;
+  }
+}
+function renderAliasRows() {
+  const el = $("aliasRows");
+  if (!el) return;
+  if (!aliasRowsState.length) {
+    el.innerHTML = `<div class="hint">暂无自定义映射。点右上角「+ 添加」或「快捷 * → free」新增。</div>`;
+    return;
+  }
+  el.innerHTML = aliasRowsState.map((row, idx) => `
+    <div style="display:flex;gap:8px;align-items:center;">
+      <input style="flex:1;font-family:monospace;" placeholder="源模型名（如 gpt-6.1-terra 或 *）" value="${esc(row.source)}" oninput="aliasRowsState[${idx}].source=this.value" />
+      <span style="color:var(--muted)">→</span>
+      <input style="flex:1;font-family:monospace;" list="upstreamModelList" placeholder="目标上游模型（如 free）" value="${esc(row.target)}" oninput="aliasRowsState[${idx}].target=this.value" />
+      <button class="sm danger" onclick="removeAliasRow(${idx})">删</button>
+    </div>
+  `).join("");
+}
+function addAliasRow(src = "", tgt = "free") {
+  aliasRowsState.push({ source: src, target: tgt });
+  renderAliasRows();
+}
+function addWildcardAlias() {
+  const idx = aliasRowsState.findIndex(r => r.source.trim() === "*");
+  if (idx >= 0) aliasRowsState[idx].target = "free";
+  else aliasRowsState.push({ source: "*", target: "free" });
+  renderAliasRows();
+}
+function removeAliasRow(idx) {
+  aliasRowsState.splice(idx, 1);
+  renderAliasRows();
+}
+async function saveModelAliases() {
+  const items = aliasRowsState
+    .map(r => ({ source: r.source.trim(), target: r.target.trim() }))
+    .filter(r => r.source && r.target);
+  try {
+    const r = await api("/admin/model-aliases", {
+      method: "PUT",
+      body: JSON.stringify({ items }),
+    });
+    aliasRowsState = (r.items || []).map(x => ({ source: x.source, target: x.target }));
+    renderAliasRows();
+    toast(`已保存 ${aliasRowsState.length} 条模型映射`);
+  } catch (e) {
+    toast(e.message, "err");
+  }
+}
 function renderSysInfo() {
   const s = cachedOverview?.settings;
   if (!s) return;

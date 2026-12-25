@@ -724,6 +724,47 @@ class TestCodexAndLegacyToolFormats(unittest.TestCase):
         msg = r.json()["choices"][0]["message"]
         self.assertEqual(msg["tool_calls"][0]["function"]["name"], "read_file")
 
+    def test_custom_model_aliases_and_wildcard(self):
+        from app.routers.openai import resolve_model_id
+        from app.store import store
+
+        # Requires admin auth
+        self.assertEqual(self.client.get("/admin/model-aliases").status_code, 401)
+        self.client.post("/admin/login", json={"username": "admin", "password": "testpass"})
+
+        r = self.client.put(
+            "/admin/model-aliases",
+            json={
+                "items": [
+                    {"source": "gpt-6.1-terra", "target": "free"},
+                    {"source": "6.1-sol", "target": "muse-ember"},
+                    {"source": "*", "target": "free"},
+                ]
+            },
+        )
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(resolve_model_id("gpt-6.1-terra"), "free")
+        self.assertEqual(resolve_model_id("freecode/6.1-sol"), "muse-ember")
+        # Known real upstream model is NOT overridden by wildcard *
+        self.assertEqual(resolve_model_id("muse-ember"), "muse-ember")
+        # Unknown model falls back to wildcard *
+        self.assertEqual(resolve_model_id("some-random-model"), "free")
+
+        # /v1/models exposes non-wildcard custom aliases
+        rm = self.client.get("/v1/models", headers={"Authorization": "Bearer sk-test-env-key"})
+        self.assertEqual(rm.status_code, 200)
+        ids = [m["id"] for m in rm.json()["data"]]
+        self.assertIn("gpt-6.1-terra", ids)
+        self.assertIn("6.1-sol", ids)
+        self.assertNotIn("*", ids)
+
+        rm1 = self.client.get("/v1/models/gpt-6.1-terra", headers={"Authorization": "Bearer sk-test-env-key"})
+        self.assertEqual(rm1.status_code, 200)
+        self.assertEqual(rm1.json()["mapped_to"], "free")
+
+        # Cleanup so other tests stay isolated
+        asyncio.run(store.set_model_aliases({}))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
