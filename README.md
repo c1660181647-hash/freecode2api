@@ -65,7 +65,7 @@
   - 针对上游云端 Agent 容易误触原生工具调用槽（报 `No tool named ... available`）的问题，采用 **`<<<RELAY>>>...<<<END_RELAY>>>` 纯文本中继协议 + `host_fn_*` 双向别名映射 + 防沙箱提示词**（同时向后兼容 `<tool_call>` 解析），避免误触云端 `/workspace` 或盲目推荐 `freecode-desktop`。
   - 工具定义 JSON 自动紧凑压缩（去缩进与空描述），节省 40%～60% 字符数。
 - **突破 16,000 字符限制（自动无损分片）**
-  - 上游单次 `/prompt` 硬限 16,000 字符。内置 **`LONG_PROMPT_MODE=chunk`**（默认），超长请求在同一新建子会话与同一 WebSocket 连接内自动分段投喂并吞掉中间确认（默认 **10 段 ≈ 153k 字符**，最高可配 **24 段 ≈ 367k 字符**）；也支持切换 `truncate`（极速截断）或 `reject`（前置快速报错）。
+  - 上游单次 `/prompt` 硬限 16,000 字符。内置 **`LONG_PROMPT_MODE=chunk`**（默认），超长请求在同一新建子会话与同一 WebSocket 连接内自动分段投喂并吞掉中间确认（默认 **24 段 ≈ 367k 字符**，最高可配 **48 段**）；也支持切换 `truncate`（极速截断）或 `reject`（前置快速报错）。
 - **单账号自动 FIFO 排队与并发防撞车**
   - 默认开启 **`SERIALIZE_PER_ACCOUNT=true`** 与 **`QUEUE_WAIT_SECONDS=120`**，同一账号内的重叠请求自动按顺序排队，配合 `workspace_turn_busy` 自动退避重试和 `contextlib.aclosing()` 即时关闭 WebSocket，避免并发打爆报错；多账号仍可并发轮询。
 - **后台模型映射（支持 `*` 兜底通配）**
@@ -291,14 +291,14 @@ curl http://127.0.0.1:18710/v1/chat/completions \
 | `USE_SCRATCH_PROJECT` | `true` | 常驻项目使用 `scratch: true`（被拒绝自动回退） |
 | `RESET_CHAT_PER_REQUEST` | `true` | 每次请求在常驻项目下开/重置干净子对话（同号支持并发） |
 | `KEEPALIVE_INTERVAL_SECONDS` | `21600` | 定时 `get-session` + 额度 + 自动存储检查间隔（秒，默认 6h） |
-| `GENERATION_TIMEOUT_SECONDS` | `180` | 单轮推理最长等待时间（秒） |
+| `GENERATION_TIMEOUT_SECONDS` | `420` | 单轮推理最长等待时间（秒） |
 | `MAX_ACCOUNT_RETRIES` | `2` | 失败时跨账号自动重试次数 |
 | `DEFAULT_PROXY` | 空 | 新导入账号默认代理（`http://` 或 `socks5://`） |
 | `SESSION_WARN_HOURS` | `72` | 距会话过期少于该小时数时在面板高亮告警 |
 | `AUTO_CLEAN_STORAGE_PERCENT` | `90` | `storage_fill` 达到阈值时自动删除本服务创建的旧临时项目（`0` 关闭） |
 | `LONG_PROMPT_MODE` | `chunk` | 超 16k 字符处理模式：`chunk`（无损分片）/ `truncate`（极速截断）/ `reject`（快速报错） |
 | `MAX_PROMPT_CHARS` | `15500` | 单段请求字符安全上限（低于上游 16,000 硬限） |
-| `MAX_PROMPT_CHUNKS` | `10` | `chunk` 模式最多分片数（1~24；默认 10 段 ≈ 153k 字符） |
+| `MAX_PROMPT_CHUNKS` | `24` | `chunk` 模式最多分片数（1~48；默认 24 段 ≈ 367k 字符） |
 | `SERIALIZE_PER_ACCOUNT` | `true` | 是否按账号 FIFO 串行排队（推荐开启，避免同号并发报 `workspace_turn_busy`） |
 | `QUEUE_WAIT_SECONDS` | `120` | 账号并发槽位全满时的最长排队等待时间（秒） |
 

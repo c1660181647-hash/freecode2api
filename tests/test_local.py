@@ -615,7 +615,7 @@ class TestLongPromptAndErrors(unittest.TestCase):
         async def run():
             with patch.object(fc, "_prepare_conversation", new_callable=AsyncMock) as prep:
                 with self.assertRaises(FreecodeError) as ctx:
-                    async for _ in fc.stream_turn(acc, text="a" * 200000, funded_model="free"):
+                    async for _ in fc.stream_turn(acc, text="a" * 400000, funded_model="free"):
                         pass
                 self.assertEqual(ctx.exception.code, "prompt_too_long")
                 self.assertEqual(ctx.exception.status, 400)
